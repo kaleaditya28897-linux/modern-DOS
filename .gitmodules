@@ -5,3 +5,4 @@
 [submodule "country"]
 	path = country
 	url = https://github.com/kaleaditya28897-linux/modern-DOS-country.git
+	ignore = untracked
