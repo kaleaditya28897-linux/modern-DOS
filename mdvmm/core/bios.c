@@ -1381,8 +1381,12 @@ void bios_init(void)
 
   /* interrupt vectors */
   memset((void *)0, 0, 0x600);
-  for (i = 0; i < 0x20; i++)
-    set_vec(i, ROM_SEG, rom[R_IRET]);
+  /* every vector answers: programs call INT 33h and others without
+     looking whether anybody is there (as SeaBIOS has it: all but the
+     user's 60h-66h and 79h) */
+  for (i = 0; i < 0x100; i++)
+    if (i < 0x60 || (i > 0x66 && i != 0x79))
+      set_vec(i, ROM_SEG, rom[R_IRET]);
   for (i = 0; i < 8; i++)
   {
     set_vec(0x08 + i, ROM_SEG, rom[R_IRQ_MASTER]);

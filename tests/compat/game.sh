@@ -11,14 +11,27 @@
 # taken. Screens that stand still (loading, title, main menu) must look the
 # same on both.
 #
-# Usage: tests/compat/game.sh [kernel.sys]
+# With "liquiwar" it is Liquid War 5 (Christian Mauduit, GPL; also from
+# the FreeDOS games repository): a 32 bit DJGPP program with Allegro, a
+# DPMI client with its own keyboard and timer handlers, in the 360x240 and
+# 320x240 modes of the VGA ("-vga": not the VESA modes). Its menu must
+# look the same on both; then Enter starts a match, whose pictures must
+# change.
+#
+# Usage: tests/compat/game.sh [kernel.sys [kiloblas|liquiwar]]
 
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 KERNEL=$(realpath "${1:-$ROOT/_output/gcc/kgc8632.sys}")
-GAME=${GAMEDIR:-/opt/games/kiloblas}
-RUN=${GAMERUN:-KFILE1.EXE}                # the command that starts it
+NAME=${2:-kiloblas}
+case $NAME in
+  kiloblas) RUN=KFILE1.EXE; CHECK=; LABEL="GAME TEST" ;;
+  liquiwar) RUN="LWDOS.EXE -vga -silent"; CHECK="360x240 8"; LABEL="GAME DPMI TEST" ;;
+  *) echo "no such game: $NAME"; exit 1 ;;
+esac
+GAME=${GAMEDIR:-/opt/games/$NAME}
+RUN=${GAMERUN:-$RUN}                      # the command that starts it
 WORK=$(mktemp -d)
 VER=0.0.0-gametest
 OUT="$ROOT/_output/release"
@@ -94,7 +107,7 @@ play() {   # play name qemu...: pictures into $WORK/name-NN.ppm
   "$@" -display none -debugcon file:debug.log -serial file:serial.log -monitor unix:mon.sock,server,nowait \
     -no-reboot </dev/null &
   QPID=$!
-  if ! python3 "$HERE/gameplay.py" debug.log mon.sock "$WORK/$name"; then
+  if ! python3 "$HERE/gameplay.py" debug.log mon.sock "$WORK/$name" $NAME; then
     # the sessions' state into the monitor's log (Ctrl+Alt+F12), and where the CPU is
     python3 - <<'PY' || true
 import socket, time
@@ -130,9 +143,9 @@ play uefi qemu-system-x86_64 -m 256 -bios "$OVMF" -drive file=esp.img,format=raw
   -device ahci,id=ahci -drive id=hd,file=uefi-hd.img,format=raw,if=none -device ide-hd,drive=hd,bus=ahci.0
 
 [ -n "$SHOTS" ] && mkdir -p "$SHOTS" && cp "$WORK"/*.ppm "$SHOTS"/ 2>/dev/null || true
-if python3 "$HERE/gamecheck.py" "$WORK/bios" "$WORK/uefi"; then
+if python3 "$HERE/gamecheck.py" "$WORK/bios" "$WORK/uefi" $CHECK; then
   echo "  ok   the game's still screens look the same on the BIOS edition and on UEFI"
 else
   echo "  FAIL the game's screens on UEFI are not those of the BIOS edition"; fail=1
 fi
-if [ $fail = 0 ]; then echo "GAME TEST: success"; exit 0; else echo "GAME TEST: failure"; exit 1; fi
+if [ $fail = 0 ]; then echo "$LABEL: success"; exit 0; else echo "$LABEL: failure"; exit 1; fi

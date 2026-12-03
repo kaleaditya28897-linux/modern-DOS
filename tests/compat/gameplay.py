@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Play the start of the game for tests/compat/game.sh through the QEMU
-monitor: Enter until it is in its graphics mode, then a picture every two
-seconds for a while.
+monitor, a picture every two seconds (24 of them):
 
-Usage: gameplay.py debug.log monitor.sock prefix   ->  prefix-NN.ppm"""
+  kiloblas  Enter until it is in its graphics mode, then the pictures
+  liquiwar  no key until it is in its graphics mode; 8 pictures of the
+            menu, Enter (Play), 16 pictures of the match
+
+Usage: gameplay.py debug.log monitor.sock prefix [game]  ->  prefix-NN.ppm"""
 import os
 import socket
 import sys
@@ -63,18 +66,20 @@ def size(path):
 
 def graphics(log, probe):
     """In a graphics mode? The monitor's VGA says so on a UEFI boot; the
-    emulated card's picture is 640 wide in mode 13h and its relatives (720
-    in text mode)."""
+    emulated card's picture is 720x400 in text mode, 640 wide in mode 13h
+    and its relatives (720x480 for 360x240)."""
     try:
         if b"vga: mode 13h" in open(log, "rb").read():
             return True
     except OSError:
         pass
-    return size(probe)[0] == 640
+    w, h = size(probe)
+    return w == 640 or (w == 720 and h != 400)
 
 
 def main():
     log, sock, prefix = sys.argv[1:4]
+    game = sys.argv[4] if len(sys.argv) > 4 else "kiloblas"
     probe = prefix + "-probe.ppm"
     start = time.time()
     # the game's first screen (text) waits for a key
@@ -83,8 +88,9 @@ def main():
         mon(sock, "screendump " + probe)
         if graphics(log, probe):
             break
-        safe_moment(sock)
-        mon(sock, "sendkey ret")
+        if game == "kiloblas":
+            safe_moment(sock)
+            mon(sock, "sendkey ret")
         time.sleep(4)
     else:
         print("   the game did not reach its graphics mode")
@@ -92,6 +98,8 @@ def main():
     if os.path.exists(probe):
         os.remove(probe)
     for n in range(24):                 # loading, title, main menu, demo
+        if game == "liquiwar" and n == 8:
+            mon(sock, "sendkey ret")    # the menu's first button: Play
         time.sleep(2)
         mon(sock, "screendump %s-%02d.ppm" % (prefix, n))
     return 0

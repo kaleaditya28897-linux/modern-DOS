@@ -3,11 +3,15 @@
 that stand still (the same in two pictures in a row) on the BIOS edition
 must turn up on the UEFI boot too, looking the same.
 
-Pictures are brought to 320x200: the emulated VGA card shows the mode as
-640x400, the monitor's VGA enlarges it by a whole factor in the middle of
-the framebuffer.
+Pictures are brought to the mode's size (320x200 if not given): the
+emulated VGA card shows 320x200 as 640x400, the monitor's VGA enlarges it
+by a whole factor in the middle of the framebuffer.
 
-Usage: gamecheck.py bios-prefix uefi-prefix"""
+With a number N: the pictures from the Nth on are of the game being
+played. On both they must not be a still screen seen before, and must
+change from one to the next.
+
+Usage: gamecheck.py bios-prefix uefi-prefix [WxH [N]]"""
 import glob
 import sys
 
@@ -32,9 +36,9 @@ def load(path):
     return bytes(out)
 
 
-def still(prefix):
+def still(prefix, upto=None):
     """The pictures that are the same as the one before them."""
-    frames, last, found = sorted(glob.glob(prefix + "-[0-9][0-9].ppm")), None, []
+    frames, last, found = sorted(glob.glob(prefix + "-[0-9][0-9].ppm"))[:upto], None, []
     for f in frames:
         p = load(f)
         if p is not None and p == last and p not in found:
@@ -57,9 +61,27 @@ def differ(a, b):
     return n / (len(a) // 3)
 
 
+def played(name, prefix, first, menu):
+    """The pictures of the game being played: different ones, none of them
+    a still screen from before."""
+    frames = [load(f) for f in sorted(glob.glob(prefix + "-[0-9][0-9].ppm"))[first:]]
+    frames = [p for p in frames if p is not None]
+    kinds = len(set(frames))
+    back = sum(1 for p in frames[len(frames) // 2:] if any(differ(p, m) < 0.02 for m in menu))
+    print("     %s: %d pictures of the game being played, %d different ones, %d of the later ones a screen from before" %
+          (name, len(frames), kinds, back))
+    return len(frames) >= 4 and kinds >= len(frames) // 2 and back == 0
+
+
 def main():
-    bios, nb = still(sys.argv[1])
-    uefi, nu = still(sys.argv[2])
+    global W, H
+    first = None
+    if len(sys.argv) > 3:
+        W, H = map(int, sys.argv[3].split("x"))
+    if len(sys.argv) > 4:
+        first = int(sys.argv[4])
+    bios, nb = still(sys.argv[1], first)
+    uefi, nu = still(sys.argv[2], first)
     print("     BIOS: %d pictures, %d still screens; UEFI: %d pictures, %d still screens" %
           (nb, len(bios), nu, len(uefi)))
     rich = [p for p in bios if colours(p) >= 24]
@@ -72,6 +94,9 @@ def main():
         print("     a screen of %d colours: %.1f%% of its pixels differ on UEFI" % (colours(p), best * 100))
         if best < 0.02:
             matched += 1
+    if first is not None:
+        if not played("BIOS", sys.argv[1], first, bios) or not played("UEFI", sys.argv[2], first, uefi):
+            return 1
     return 0 if matched else 1
 
 

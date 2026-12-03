@@ -59,6 +59,7 @@ static int planar;                      /* chain-4 off: A0000h goes through vga_
 static uint8_t seq[8], gc[16], crtc[32], latch[4];
 static uint8_t seq_idx, gc_idx, crtc_idx;
 static uint32_t shown_h, shown_s;       /* the picture's geometry on the framebuffer */
+static uint32_t shown_w;
 
 #define PLANE(p, a) plane_mem[((uint32_t)(p) << 16) | ((a) & 0xffff)]
 
@@ -367,6 +368,7 @@ int vga_enter(int mode, int keep)
   crtc[0x07] = (uint8_t)(0x10 | ((lines - 1) & 0x100) >> 7 | ((lines - 1) & 0x200) >> 3);
   crtc[0x09] = mode == 0x13 ? 0x41 : h == 200 ? 0xc0 : 0x40;   /* 200 lines: every line twice */
   crtc[0x12] = (uint8_t)(lines - 1);
+  crtc[0x01] = (uint8_t)(mode == 0x13 ? 0x4f : w / 8 - 1);
   crtc[0x13] = (uint8_t)(mode == 0x13 ? 40 : w / 16);
   crtc[0x14] = mode == 0x13 ? 0x40 : 0x00;
   crtc[0x17] = 0xa3;
@@ -413,7 +415,7 @@ void vga_leave(void)
 void vga_tick(void)
 {
   uint32_t *fb = (uint32_t *)FB_VIRT, pitch = boot.fb_pitch, xs, ys, ya, x0, y0, x, y, k, now;
-  uint32_t h = H, start = 0, rowbytes = W / 8;
+  uint32_t w = W, h = H, start = 0, rowbytes = W / 8;
   const uint8_t *src = (const uint8_t *)VGA_LIN;
   uint32_t lut[16];
 
@@ -433,6 +435,10 @@ void vga_tick(void)
     h = lines / per_row;
     if (h < 100 || h > 600)
       h = H;
+    /* the width: four pixels to a character clock (360 wide modes) */
+    w = (crtc[0x01] + 1u) * 4;
+    if (w < 256 || w > 400)
+      w = W;
   }
   if (planar)
   {
@@ -440,28 +446,29 @@ void vga_tick(void)
     rowbytes = crtc[0x13] ? crtc[0x13] * 2u : W / 8;
   }
   ya = vmode == 0x0e ? 2 : 1;           /* 640x200: pixels twice as high as wide */
-  xs = boot.fb_width / W < boot.fb_height / (h * ya) ? boot.fb_width / W : boot.fb_height / (h * ya);
+  xs = boot.fb_width / w < boot.fb_height / (h * ya) ? boot.fb_width / w : boot.fb_height / (h * ya);
   if (!xs)
     return;                             /* it does not fit */
   ys = xs * ya;
-  if (h != shown_h || xs != shown_s)
+  if (h != shown_h || xs != shown_s || w != shown_w)
   {
     fbcon_clear();                      /* another size: what was around it goes */
     shown_h = h;
     shown_s = xs;
+    shown_w = w;
   }
   dirty = 0;
   pal_dirty = 0;
   for (k = 0; k < 16; k++)
     lut[k] = pal[attr_colour((int)k)];
-  x0 = (boot.fb_width - W * xs) / 2;
+  x0 = (boot.fb_width - w * xs) / 2;
   y0 = (boot.fb_height - h * ys) / 2;
   for (y = 0; y < h; y++)
   {
     uint32_t *row = fb + (y0 + y * ys) * pitch + x0, *p = row;
     uint32_t line = start + y * rowbytes;
     if (ega)
-      for (x = 0; x < W / 8; x++)
+      for (x = 0; x < w / 8; x++)
       {
         uint32_t b0 = PLANE(0, line + x), b1 = PLANE(1, line + x), b2 = PLANE(2, line + x), b3 = PLANE(3, line + x);
         int bit;
@@ -473,14 +480,14 @@ void vga_tick(void)
         }
       }
     else
-      for (x = 0; x < W; x++)
+      for (x = 0; x < w; x++)
       {
-        uint32_t c = pal[planar ? PLANE(x & 3, line + (x >> 2)) : src[y * W + x]];
+        uint32_t c = pal[planar ? PLANE(x & 3, line + (x >> 2)) : src[y * w + x]];
         for (k = 0; k < xs; k++)
           *p++ = c;
       }
     for (k = 1; k < ys; k++)
-      memcpy(row + k * pitch, row, W * xs * 4);
+      memcpy(row + k * pitch, row, w * xs * 4);
   }
 }
 
