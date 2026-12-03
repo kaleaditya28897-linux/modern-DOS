@@ -73,5 +73,5 @@ Not yet: starting 32-bit DPMI programs from the desktop or in an SSH
 session (one at a time), USB devices plugged in after the start, USB
 storage, other network cards.
 
-Source: https://github.com/kaleaditya28897-linux/modernDOS (branch modern)
+Source: https://github.com/kaleaditya28897-linux/modern-DOS (branch modern)
 License: GNU GPL v2 (see COPYING). FreeCOM and HIMEMX are from FreeDOS.

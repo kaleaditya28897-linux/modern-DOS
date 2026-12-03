@@ -18,6 +18,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 KERNEL=$(realpath "${1:-$ROOT/_output/gcc/kgc8632.sys}")
 GAME=${GAMEDIR:-/opt/games/kiloblas}
+RUN=${GAMERUN:-KFILE1.EXE}                # the command that starts it
 WORK=$(mktemp -d)
 VER=0.0.0-gametest
 OUT="$ROOT/_output/release"
@@ -26,7 +27,7 @@ TEST="$ROOT/test"
 . "$TEST/cfg.sh"
 OVMF=/usr/share/ovmf/OVMF.fd
 export MTOOLS_SKIP_CHECK=1
-[ -f "$GAME/KFILE1.EXE" ] || { echo "no game in $GAME (build/games.sh)"; exit 1; }
+[ -f "$GAME/${RUN%% *}" ] || { echo "no game in $GAME (build/games.sh)"; exit 1; }
 
 echo "== building"
 make -s -C "$ROOT/mdvmm"
@@ -47,7 +48,7 @@ with open(path, "r+b") as f:
 PY
   mformat -i "$1@@1M" -T $((131072 - 2048)) -h 255 -s 63 -H 2048 -v GAMES ::
   mmd -i "$1@@1M" ::/KB
-  mcopy -i "$1@@1M" "$GAME"/* ::/KB/
+  mcopy -s -i "$1@@1M" "$GAME"/* ::/KB/
 }
 
 # BIOS edition: its disk image, the game on a second disk (D:)
@@ -55,7 +56,7 @@ cp "$OUT/modernDOS-$VER-bios.img" bios.img
 PART=$((1008 * 512))
 make_disk bios-hd.img
 mtype -i bios.img@@$PART ::AUTOEXEC.BAT > autoexec.bat
-printf '%s\r\n' 'D:' 'CD \KB' 'KFILE1.EXE' 'C:\POWEROFF.COM' >> autoexec.bat
+printf '%s\r\n' 'D:' 'CD \KB' "$RUN" 'C:\POWEROFF.COM' >> autoexec.bat
 mdel -i bios.img@@$PART ::AUTOEXEC.BAT
 mcopy -i bios.img@@$PART autoexec.bat ::AUTOEXEC.BAT
 mcopy -i bios.img@@$PART poweroff.com ::POWEROFF.COM
@@ -63,7 +64,7 @@ mcopy -i bios.img@@$PART poweroff.com ::POWEROFF.COM
 # UEFI: a boot disk of its own, the game on an AHCI disk (C:)
 make_disk uefi-hd.img
 printf 'DEVICE=A:\\HIMEMX.EXE\r\nDOS=HIGH\r\nFILES=40\r\nSHELL=A:\\COMMAND.COM A:\\ /E:1024 /P\r\n' > fdconfig.sys
-printf '%s\r\n' '@ECHO OFF' 'PATH A:\' 'C:' 'CD \KB' 'KFILE1.EXE' 'A:\POWEROFF.COM' > autoexec.bat
+printf '%s\r\n' '@ECHO OFF' 'PATH A:\' 'C:' 'CD \KB' "$RUN" 'A:\POWEROFF.COM' > autoexec.bat
 "$NASM" "$TEST/ldosboot/boot.asm" -w-user -I"$TEST/lmacros/" \
   -D_COMPAT_FREEDOS=1 -D_LBA=0 -D_USE_PART_INFO=0 -D_QUERY_GEOMETRY=0 \
   -D_FAT12 -D_UNIT=00h -D_CHS_SECTORS=36 -D_CHS_HEADS=2 -o boot.bin
@@ -89,7 +90,9 @@ play() {   # play name qemu...: pictures into $WORK/name-NN.ppm
   local name=$1; shift
   echo "== $name"
   rm -f debug.log mon.sock
-  "$@" -display none -debugcon file:debug.log -monitor unix:mon.sock,server,nowait -no-reboot </dev/null &
+  rm -f serial.log
+  "$@" -display none -debugcon file:debug.log -serial file:serial.log -monitor unix:mon.sock,server,nowait \
+    -no-reboot </dev/null &
   QPID=$!
   if ! python3 "$HERE/gameplay.py" debug.log mon.sock "$WORK/$name"; then
     # the sessions' state into the monitor's log (Ctrl+Alt+F12), and where the CPU is
@@ -113,10 +116,13 @@ for i in range(2):                      # the BIOS tick count, a second apart
 s.sendall(b"sendkey ctrl-alt-f12\n"); time.sleep(1.5)
 PY
     grep -a "^vm: " debug.log | grep -v "instance data" | tail -12 | sed 's/^/   monitor: /' || true
+    # what it wrote (UEFI boots: the console's copy on the serial port)
+    sed 's/\r//g; s/\x1b\[[0-9;]*[A-Za-z]//g' serial.log 2>/dev/null | tr -d '\000' | grep -av '^$' | tail -8 |
+      cut -c1-150 | sed 's/^/   screen: /' || true
   fi
   kill $QPID 2>/dev/null || true
   wait $QPID 2>/dev/null || true
-  grep -a "^vga: \|^v86: a program\|^kbd: \|PANIC" -A5 debug.log | head -12 | sed 's/^/   monitor: /' || true
+  grep -a "^vga: \|^bios: \(VBE\|video\)\|^dpmi: \|^v86: a program\|^kbd: \|PANIC" -A5 debug.log | head -12 | sed 's/^/   monitor: /' || true
   if grep -aq "PANIC" debug.log; then echo "  FAIL $name: monitor panic"; fail=1; fi
 }
 play bios qemu-system-i386 -m 128 -drive file=bios.img,format=raw,if=ide -drive file=bios-hd.img,format=raw,if=ide
