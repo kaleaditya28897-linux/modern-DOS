@@ -24,3 +24,6 @@ tests/install/*.py text eol=lf
 mdvmm/ipxe/** text eol=lf
 tests/pkg/*.sh text eol=lf
 net/pkg/*.sh text eol=lf
+# country/ and share/ came in from their own repositories: country/ as it
+# is stored, share/ by its own .gitattributes
+country/** -text

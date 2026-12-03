@@ -70,3 +70,6 @@ gui/build/
 net/ssh/build/
 net/pkg/build/
 __pycache__/
+
+# built in country/
+country/country.sys
