@@ -1,29 +1,19 @@
-* text eol=crlf
+# Line endings: LF everywhere, in the repository and in the working tree.
+* text=auto eol=lf
+
+# Files that DOS itself reads keep CRLF in the working tree (they are still
+# stored as LF): batch files, CONFIG.SYS, the compilers' config files, the
+# release README and the LSM package descriptions.
+*.bat text eol=crlf
+*.BAT text eol=crlf
+*.sys text eol=crlf
+*.cfg text eol=crlf
+*.TXT text eol=crlf
+*.lsm text eol=crlf
+
 *.up -text
 *.UP -text
-ci_*.sh text eol=lf
-.github/workflows/*.yml text eol=lf
 test/** binary diff
-scripts/*.sh text eol=lf
-build/Containerfile text eol=lf
-tests/lfn/*.sh text eol=lf
-tests/mdvmm/*.sh text eol=lf
-tests/uefi/*.sh text eol=lf
-mdvmm/** text eol=lf
-release/*.sh text eol=lf
-tests/iso/*.sh text eol=lf
-gui/** text eol=lf
-tests/gui/*.py text eol=lf
-build/*.sh text eol=lf
-tests/net/*.sh text eol=lf
-tests/ssh/*.sh text eol=lf
-net/** text eol=lf
-tests/usb/*.sh text eol=lf
-tests/install/*.sh text eol=lf
-tests/install/*.py text eol=lf
-mdvmm/ipxe/** text eol=lf
-tests/pkg/*.sh text eol=lf
-net/pkg/*.sh text eol=lf
 # country/ and share/ came in from their own repositories: country/ as it
 # is stored, share/ by its own .gitattributes
 country/** -text
