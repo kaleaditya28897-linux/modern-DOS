@@ -54,6 +54,12 @@ int vga_active(void)
   return 0;
 }
 
+int vga_lfb_page(uint32_t phys)
+{
+  (void)phys;
+  return 0;
+}
+
 int vga_port_in(uint16_t port, int size, uint32_t *v)
 {
   (void)port;

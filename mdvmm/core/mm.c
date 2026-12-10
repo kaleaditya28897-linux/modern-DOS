@@ -157,6 +157,20 @@ uint32_t page_alloc_isa(uint32_t size)
   return p;
 }
 
+/* physically contiguous block from the untouched part of the pool (zeroed,
+   never freed); call early. 0 if not possible. */
+uint32_t page_alloc_contig(uint32_t size)
+{
+  uint32_t p = next_free;
+
+  size = (size + 4095) & ~4095u;
+  if (size > pool_end - next_free)
+    return 0;
+  next_free += size;
+  memset(pool_virt(p), 0, size);
+  return p;
+}
+
 /* map a physical page into a temporary window slot */
 void *kmap(int slot, uint32_t phys)
 {

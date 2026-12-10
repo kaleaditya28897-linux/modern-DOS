@@ -811,6 +811,8 @@ static void api_physmap(struct frame *f)
     {
       /* DOS extended memory (UEFI boot: XMS window), else devices */
       uint32_t ext = boot.boot_type == BOOT_UEFI ? ext_phys(first + off) : 0;
+      if (!ext && vga_lfb_page(first + off))
+        ext = first + off;              /* the monitor's video memory (a VESA mode): memory, cached */
       if (!map_page(cl.next_phys + off, ext ? ext : first + off, ext ? 7 : 0x17))  /* PCD */
         return api_error(f, ERR_PHYSICAL);
     }

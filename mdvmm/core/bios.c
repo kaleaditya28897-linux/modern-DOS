@@ -28,7 +28,7 @@ enum rom_id {
   R_DPT, R_CONFIG, R_STUB_BP, R_STUB_ENTRY, R_STUB_PSP, R_STUB_RETF,
   R_IRQ0, R_IRQ1, R_IRQ_MASTER, R_IRQ_SLAVE, R_IRET,
   R_VBE_OEM, R_VBE_VENDOR, R_VBE_PRODUCT, R_VBE_REV, R_VBE_MODES,
-  R_INT33,
+  R_INT33, R_VBE_WINFUNC,
   R_COUNT
 };
 
@@ -232,11 +232,13 @@ static void set_mode(uint8_t mode)
 }
 
 /* ---------------------------------------------------------------- */
-/* INT 10h AH=4Fh: VBE 3.0 with one mode, the GOP framebuffer       */
+/* INT 10h AH=4Fh: VBE 3.0. One mode is the GOP framebuffer as it  */
+/* is; the modes of 256 colours are the monitor's (vga.c)           */
 
 #define VBE_MODE  0x141                 /* rom.asm */
 
 static int gfx_mode;                    /* the framebuffer belongs to a program */
+static uint16_t vesa_set;               /* the mode of 256 colours, as it was asked for */
 
 static void vbe_info(struct frame *f)
 {
@@ -248,7 +250,21 @@ static void vbe_info(struct frame *f)
   *(uint16_t *)(b + 4) = 0x0300;
   *(uint32_t *)(b + 6) = (uint32_t)ROM_SEG << 16 | rom[R_VBE_OEM];
   *(uint32_t *)(b + 10) = 0;            /* capabilities: fixed DAC, VGA compatible */
-  *(uint32_t *)(b + 14) = (uint32_t)ROM_SEG << 16 | rom[R_VBE_MODES];
+  if (vesa_mode(0))
+  {
+    /* the list of modes in the block itself (its reserved part) */
+    const struct vesa_mode *m;
+    uint16_t *list = (uint16_t *)(b + 34);
+    int n;
+
+    for (n = 0; (m = vesa_mode(n)) != 0; n++)
+      *list++ = m->number;
+    *list++ = VBE_MODE;
+    *list = 0xffff;
+    *(uint32_t *)(b + 14) = (uint32_t)f->es << 16 | (uint16_t)(DI(f) + 34);
+  }
+  else
+    *(uint32_t *)(b + 14) = (uint32_t)ROM_SEG << 16 | rom[R_VBE_MODES];
   *(uint16_t *)(b + 18) = (uint16_t)(boot.fb_size >> 16);
   if (vbe2)
   {
@@ -289,6 +305,37 @@ static void vbe_mode_info(struct frame *f)
   b[0x3c] = 8; b[0x3d] = 24;
 }
 
+/* one of the modes of 256 colours: a window at A000h that moves, or all
+   of video memory at its physical address */
+static void vesa_mode_info(struct frame *f, const struct vesa_mode *m)
+{
+  uint8_t *b = rm_ptr(f->es, DI(f));
+  uint8_t pages = (uint8_t)(VESA_MEM / ((uint32_t)m->w * m->h) - 1);
+
+  memset(b, 0, 256);
+  *(uint16_t *)b = 0x9f;                /* supported, BIOS text, color, graphics, window and LFB */
+  b[0x02] = 7;                          /* window A: there, read, write */
+  *(uint16_t *)(b + 0x04) = 64;         /* granularity, KB */
+  *(uint16_t *)(b + 0x06) = 64;         /* size */
+  *(uint16_t *)(b + 0x08) = 0xa000;
+  *(uint32_t *)(b + 0x0c) = (uint32_t)ROM_SEG << 16 | rom[R_VBE_WINFUNC];
+  *(uint16_t *)(b + 0x10) = m->w;
+  *(uint16_t *)(b + 0x12) = m->w;
+  *(uint16_t *)(b + 0x14) = m->h;
+  b[0x16] = 8;
+  b[0x17] = 16;
+  b[0x18] = 1;                          /* planes */
+  b[0x19] = 8;                          /* bits per pixel */
+  b[0x1a] = 1;                          /* banks */
+  b[0x1b] = 4;                          /* packed pixels */
+  b[0x1d] = pages;
+  b[0x1e] = 1;
+  *(uint32_t *)(b + 0x28) = vesa_lfb();
+  *(uint16_t *)(b + 0x32) = m->w;
+  b[0x34] = pages;
+  b[0x35] = pages;
+}
+
 static void graphics(int on)
 {
   /* a session in the background (a terminal window, a remote shell) only
@@ -326,12 +373,31 @@ static void vbe(struct frame *f)
       vbe_info(f);
       break;
     case 0x01:
-      if ((CX(f) & 0x1ff) != VBE_MODE)
+      if (vesa_find(CX(f) & 0x1ff))
+        vesa_mode_info(f, vesa_find(CX(f) & 0x1ff));
+      else if ((CX(f) & 0x1ff) == VBE_MODE)
+        vbe_mode_info(f);
+      else
         return;
-      vbe_mode_info(f);
       break;
     case 0x02:
       mode = BX(f) & 0x1ff;
+      if (vesa_find(mode))
+      {
+        if (!vm_has_focus() || !vesa_enter(mode, BX(f) & 0x8000))
+          return;
+        vesa_set = BX(f) & 0x41ff;
+        graphics(1);
+        BDA8(0x49) = 0x6a;              /* not a VGA mode's number */
+        BDA16(0x4a) = (uint16_t)(vesa_current()->w / 8);
+        BDA16(0x4e) = 0;
+        BDA8(0x62) = 0;
+        BDA8(0x84) = (uint8_t)(vesa_current()->h / 16 - 1);
+        BDA16(0x85) = 16;
+        for (fn = 0; fn < 8; fn++)
+          BDA16(0x50 + fn * 2) = 0;
+        break;
+      }
       vga_leave();
       if (mode == VBE_MODE)
       {
@@ -348,9 +414,29 @@ static void vbe(struct frame *f)
         return;
       break;
     case 0x03:
-      BX(f) = gfx_mode ? VBE_MODE | 0x4000 : BDA8(0x49);
+      BX(f) = vesa_current() ? vesa_set : gfx_mode ? VBE_MODE | 0x4000 : BDA8(0x49);
+      break;
+    case 0x05:                          /* the window's bank: BH 0 set, 1 get; DX */
+      if (BL(f) != 0 || BH(f) > 1 || !vesa_bank(BH(f) == 0, &DX(f)))
+        return;
       break;
     case 0x06:                          /* scan line length: get only */
+      if (vesa_current())
+      {
+        /* BL 0: set in pixels (CX), 1: get, 2: set in bytes (BX), 3: the longest */
+        uint32_t bytes = BL(f) == 0 ? CX(f) : BX(f), lines;
+        if (BL(f) == 3)
+        {
+          bytes = VESA_MEM / vesa_current()->h;
+          BX(f) = CX(f) = (uint16_t)(bytes > 4096 ? 4096 : bytes);
+          break;
+        }
+        if (BL(f) > 2 || !vesa_pitch(BL(f) != 1, &bytes, &lines))
+          return;
+        BX(f) = CX(f) = (uint16_t)bytes;
+        DX(f) = (uint16_t)lines;
+        break;
+      }
       if (BL(f) != 1)
         return;
       BX(f) = (uint16_t)(boot.fb_pitch * 4);
@@ -358,6 +444,14 @@ static void vbe(struct frame *f)
       DX(f) = (uint16_t)boot.fb_height;
       break;
     case 0x07:                          /* display start: 0,0 only */
+      if (vesa_current())
+      {
+        if ((BL(f) & 0x7f) > 1 || !vesa_start(BL(f) != 1, &CX(f), &DX(f)))
+          return;
+        if (BL(f) == 1)
+          BH(f) = 0;
+        break;
+      }
       if (BL(f) == 1)
         CX(f) = DX(f) = 0;
       else if (BL(f) == 0 || BL(f) == 0x80)
@@ -367,6 +461,16 @@ static void vbe(struct frame *f)
       }
       else
         return;
+      break;
+    case 0x08:                          /* the DAC's width: six bits */
+      if (BL(f) > 1)
+        return;
+      BH(f) = 6;
+      break;
+    case 0x09:                          /* colours: BL 0 (80h) set, 1 get; DX first, CX of them, ES:DI */
+      if (!vesa_current() || (BL(f) & 0x7f) > 1)
+        return;
+      vesa_palette(BL(f) != 1, DX(f), CX(f), rm_ptr(f->es, DI(f)));
       break;
     default:
       return;
@@ -1431,6 +1535,7 @@ void bios_init(void)
                                            have none: the status reads FFh) */
   apic_setup();                         /* PIC interrupts to the CPU, 8254 on IRQ0 */
   timer_selftest();
+  vga_init();                           /* video memory of the VESA modes: one piece of the pool */
   nic_init();                           /* network cards (their clock needs the timer) */
 
   serial_init();

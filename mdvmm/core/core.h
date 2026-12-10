@@ -107,6 +107,7 @@ extern struct bootinfo boot;
 void mm_init(uint32_t free_phys);
 uint32_t page_alloc(void);                   /* 0 if none */
 uint32_t page_alloc_isa(uint32_t size);
+uint32_t page_alloc_contig(uint32_t size);
 void page_free(uint32_t phys);
 uint32_t pages_free(void);
 uint32_t pages_total(void);
@@ -171,6 +172,20 @@ uint32_t vm_ticks(void);                /* timer ticks since the start */
 void bios_program_end(void);
 int vga_active(void);
 int vga_enter(int mode, int keep);
+/* the VESA modes of 256 colours (vga.c) */
+struct vesa_mode { uint16_t number, w, h; };
+void vga_init(void);
+const struct vesa_mode *vesa_mode(int n);       /* the n-th mode there is, or 0 */
+const struct vesa_mode *vesa_find(uint16_t number);
+const struct vesa_mode *vesa_current(void);
+int vesa_enter(uint16_t number, int keep);
+int vesa_bank(int set, uint16_t *bank);
+int vesa_pitch(int set, uint32_t *bytes, uint32_t *lines);
+int vesa_start(int set, uint16_t *x, uint16_t *y);
+void vesa_palette(int set, uint32_t first, uint32_t count, uint8_t *table);
+uint32_t vesa_lfb(void);                        /* physical address of video memory */
+int vga_lfb_page(uint32_t phys);                /* 1: a page of it */
+#define VESA_MEM 0x100000u
 void vga_leave(void);
 void vga_tick(void);
 int vga_port_in(uint16_t port, int size, uint32_t *v);

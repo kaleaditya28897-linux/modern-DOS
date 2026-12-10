@@ -27,7 +27,7 @@ table:
         dw      dpt, config_table, stub_bp, stub_entry, stub_psp, stub_retf
         dw      irq0, irq1, irq_master, irq_slave, dummy_iret
         dw      vbe_oem, vbe_vendor, vbe_product, vbe_rev, vbe_modes
-        dw      int33
+        dw      int33, vbe_winfunc
 table_end:
 
 ; ---- BIOS services: HLT (to the monitor), then RETF 2 ----
@@ -122,6 +122,13 @@ stub_entry:
         jmp     stub_bp + BP_DPMI_ENTRY
 
 stub_retf:
+        retf
+
+; VBE window function (the far call of the mode information): BH, BL, DX
+; as for INT 10h AX=4F05h
+vbe_winfunc:
+        mov     ax, 4f05h
+        int     10h
         retf
 
 ; ---- tables ----

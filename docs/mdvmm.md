@@ -151,6 +151,14 @@ programs started by a real mode driver). What they needed from the host:
 - Real mode vectors a program leaves pointing into its own memory when it
   ends are put back to what they were before the program set them.
 
+The same runs draw: mode 13h, the 16 colour modes and the VESA mode 101h
+(640x480 in 256 colours), each from real mode and from DOS/4GW
+(`vga.c`, `ega.c`, `vesa.c`). The VESA program fills the screen through
+the window at A000h, bank by bank, or through video memory mapped in one
+piece, and reads it back the other way; on the BIOS edition the card is
+QEMU's with its own video BIOS, on UEFI boots the monitor. A screenshot
+of each must show the picture.
+
 `tests/compat/game.sh` plays the start of two games off the shelf on
 both editions and compares the pictures: Kiloblaster (1992: real mode,
 its own keyboard and timer handlers, mode X) and Liquid War 5 (a 32 bit
@@ -250,8 +258,20 @@ The core then sets up a PC (`bios.c`):
 - INT 10h: text mode 3 on RAM at B8000h. `fbcon.c` draws changed cells
   and the cursor on the framebuffer every timer tick, with the 8x16 font
   scaled up to 2x. Teletype output is mirrored to COM1 when a UART exists.
-  VBE 3.0 with one mode (141h): the GOP framebuffer, 32 bpp linear; the
-  console stops drawing while it is set (see `docs/gui.md`).
+  VBE 3.0. Mode 141h is the GOP framebuffer as it is, 32 bpp linear; the
+  console stops drawing while it is set (see `docs/gui.md`). The modes
+  of 256 colours 100h (640x400), 101h (640x480), 103h (800x600) and 105h
+  (1024x768) are the monitor's, as far as they fit on the framebuffer
+  (`core/vga.c`): 1 MB of video memory in one piece of the pool, seen
+  through a 64 KB window at A000h that moves in steps of 64 KB (AX=4F05h
+  and the far call of the mode information) or as a whole at its
+  physical address (DPMI 0800h maps it as memory, not as a device).
+  Functions 00h-03h, 05h, 06h (a line longer than the picture), 07h (the
+  first pixel shown: scrolling, page flipping), 08h (the DAC stays at 6
+  bits) and 09h (palette); the palette also through the DAC's ports and
+  INT 10h AH=10h, BIOS pixels and text as in the VGA modes. The lines
+  that changed are drawn, about 30 times a second. No protected mode
+  interface (AX=4F0Ah), no modes of more colours but 141h.
 - INT 13h: the disk image as floppy drive 00h (geometry from its BPB);
   writes go to memory only. Hard disks from native drivers are drives
   80h and up (BIOS data area 40:75h): CHS functions with a 255/63
@@ -308,7 +328,7 @@ BIOS does, and loads the kernel.
 - UEFI boot: the boot floppy is a RAM copy of the image (writes are
   lost; hard disks are real); USB keyboards only on root ports (no
   hubs, no hotplug), no USB mice; of the VGA modes text, mode 13h (320x200, 256
-  colours), its unchained relatives ("mode X": four planes, page
+  colours), the VESA modes of 256 colours up to 1024x768, mode 13h's unchained relatives ("mode X": four planes, page
   flipping, 320x240, 360 pixels wide) and the 16 colour modes 0Dh, 0Eh, 10h and 12h (up to
   640x480; palette registers of the attribute controller, BIOS pixels and
   text in the graphics modes) - `core/vga.c`: the monitor is the display
@@ -316,8 +336,8 @@ BIOS does, and loads the kernel.
   access to the card's ports is caught with I/O breakpoints; in the planar
   modes A0000h is unmapped and `core/vgaemu.c` runs the instructions that
   touch it. Not: split screen, pixel panning, blinking, the CGA modes
-  04h-06h, the monochrome modes, VESA modes of 256 colours (the one VBE mode is the
-  framebuffer as it is), the VGA's fonts in memory (text in
+  04h-06h, the monochrome modes, VESA modes of 16 colours or of more than
+  256 (but for the framebuffer as it is, mode 141h), the VGA's fonts in memory (text in
   graphics modes uses the monitor's 8x16 font, cut to 14 and 8 lines);
   the framebuffer must be below 4 GB
   and 32 bpp RGB/BGR; no ISA DMA (no bounce buffer below 16 MB).
