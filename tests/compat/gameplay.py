@@ -69,7 +69,8 @@ def graphics(log, probe):
     emulated card's picture is 720x400 in text mode, 640 wide in mode 13h
     and its relatives (720x480 for 360x240)."""
     try:
-        if b"vga: mode 13h" in open(log, "rb").read():
+        text = open(log, "rb").read()
+        if b"vga: mode 13h" in text or b"vga: VESA mode" in text:
             return True
     except OSError:
         pass

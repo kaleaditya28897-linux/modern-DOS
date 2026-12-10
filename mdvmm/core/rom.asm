@@ -27,7 +27,7 @@ table:
         dw      dpt, config_table, stub_bp, stub_entry, stub_psp, stub_retf
         dw      irq0, irq1, irq_master, irq_slave, dummy_iret
         dw      vbe_oem, vbe_vendor, vbe_product, vbe_rev, vbe_modes
-        dw      int33, vbe_winfunc
+        dw      int33, vbe_winfunc, vbe_pm, vbe_pm_end
 table_end:
 
 ; ---- BIOS services: HLT (to the monitor), then RETF 2 ----
@@ -130,6 +130,54 @@ vbe_winfunc:
         mov     ax, 4f05h
         int     10h
         retf
+
+; VBE protected mode interface (INT 10h AX=4F0Ah): a table and 32 bit
+; code that a program copies into its own memory and calls there, with
+; the registers of functions 05h, 07h and 09h. The window and the start
+; go to the monitor as INT 10h, which the DPMI host passes on (the start
+; comes in units of four bytes: BL=7Eh, bios.c); the palette through the
+; DAC's ports.
+        align   2
+vbe_pm:
+        dw      vbe_pm_window - vbe_pm, vbe_pm_start - vbe_pm
+        dw      vbe_pm_palette - vbe_pm, 0
+        bits    32
+vbe_pm_window:
+        pushad
+        mov     ax, 4f05h
+        int     10h
+        popad
+        ret
+vbe_pm_start:
+        pushad
+        mov     ax, 4f07h
+        mov     bl, 7eh
+        int     10h
+        popad
+        ret
+vbe_pm_palette:                         ; DX first colour, CX colours, ES:EDI blue, green, red, -
+        pushad
+        test    bl, 7fh
+        jnz     .done
+        movzx   ecx, cx
+        jecxz   .done
+        mov     al, dl
+        mov     dx, 3c8h
+        out     dx, al
+        inc     edx
+.next:  mov     al, [es:edi + 2]
+        out     dx, al
+        mov     al, [es:edi + 1]
+        out     dx, al
+        mov     al, [es:edi]
+        out     dx, al
+        add     edi, 4
+        dec     ecx
+        jnz     .next
+.done:  popad
+        ret
+vbe_pm_end:
+        bits    16
 
 ; ---- tables ----
 ; diskette parameter table (INT 1Eh), 1.44 MB

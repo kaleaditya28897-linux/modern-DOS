@@ -74,7 +74,7 @@ static const struct vesa_mode vesa_modes[] = {
 static uint32_t vesa_phys;
 static uint8_t *vesa_mem, *vesa_shown;
 static const struct vesa_mode *vesa;    /* the mode that is set */
-static uint32_t vesa_bank_no, vesa_line, vesa_first;
+static uint32_t vesa_bank_no, vesa_line, vesa_first_byte;
 static int vesa_redraw;
 
 /* a byte per pixel: where the picture is and how long a line */
@@ -501,7 +501,7 @@ int vesa_enter(uint16_t number, int keep)
   vesa = m;
   vesa_bank_no = 0;
   vesa_line = m->w;
-  vesa_first = 0;
+  vesa_first_byte = 0;
   vesa_redraw = 1;
   chunky = vesa_mem;
   stride = m->w;
@@ -577,7 +577,7 @@ int vesa_pitch(int set, uint32_t *bytes, uint32_t *lines)
     if (!vesa_fits(*bytes, 0))
       return 0;
     vesa_line = stride = *bytes;
-    vesa_first = 0;
+    vesa_first_byte = 0;
     vesa_redraw = 1;
   }
   *bytes = vesa_line;
@@ -595,13 +595,22 @@ int vesa_start(int set, uint16_t *x, uint16_t *y)
     uint32_t first = (uint32_t)*y * vesa_line + *x;
     if (!vesa_fits(vesa_line, first))
       return 0;
-    vesa_first = first;
+    vesa_first_byte = first;
   }
   else
   {
-    *x = (uint16_t)(vesa_first % vesa_line);
-    *y = (uint16_t)(vesa_first / vesa_line);
+    *x = (uint16_t)(vesa_first_byte % vesa_line);
+    *y = (uint16_t)(vesa_first_byte / vesa_line);
   }
+  return 1;
+}
+
+/* ... as a count of bytes from the start of video memory */
+int vesa_first(uint32_t first)
+{
+  if (!vesa || !active || !vesa_fits(vesa_line, first))
+    return 0;
+  vesa_first_byte = first;
   return 1;
 }
 
@@ -645,7 +654,7 @@ static void vesa_draw(void)
   y0 = (boot.fb_height - h * xs) / 2;
   for (y = 0; y < h; y++)
   {
-    const uint8_t *src = vesa_mem + vesa_first + y * vesa_line;
+    const uint8_t *src = vesa_mem + vesa_first_byte + y * vesa_line;
     uint8_t *was = vesa_shown + y * w;
     uint32_t *row = fb + (y0 + y * xs) * pitch + x0, *p = row;
 

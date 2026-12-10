@@ -120,5 +120,8 @@ for bits in 16 32; do
     echo "  ok   UEFI: VESA mode 101h (640x480, 256 colours), $bits bit: the window and its banks, video memory in one piece, palette"
   else echo "  FAIL UEFI: VESA mode 101h, $bits bit"; grep -a "^VESA: failed" debug.log | sed "s/^/     /"; fail=1; fi
 done
+if section "VESA 32" | grep -aq "vesa: protected mode interface: used"; then
+  echo "  ok   UEFI: VESA protected mode interface: the window, the start, a colour"
+else echo "  FAIL UEFI: VESA protected mode interface"; fail=1; fi
 grep -aq "^=== end" screen.txt && echo "  ok   UEFI: ran to the end" || { echo "  FAIL UEFI: did not run to the end"; fail=1; }
 if [ $fail = 0 ]; then echo "COMPAT UEFI TEST: success"; exit 0; else echo "COMPAT UEFI TEST: failure"; exit 1; fi

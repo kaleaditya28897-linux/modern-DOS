@@ -163,7 +163,8 @@ of each must show the picture.
 both editions and compares the pictures: Kiloblaster (1992: real mode,
 its own keyboard and timer handlers, mode X) and Liquid War 5 (a 32 bit
 DJGPP program with Allegro under DPMI, 360x240 and 320x240; its menu,
-then a match).
+then a match). On the UEFI boot Liquid War also runs as it starts by
+itself: Allegro's VESA 2.0 driver, the menu in mode 101h (640x480).
 
 ## DOS sessions
 
@@ -270,8 +271,11 @@ The core then sets up a PC (`bios.c`):
   first pixel shown: scrolling, page flipping), 08h (the DAC stays at 6
   bits) and 09h (palette); the palette also through the DAC's ports and
   INT 10h AH=10h, BIOS pixels and text as in the VGA modes. The lines
-  that changed are drawn, about 30 times a second. No protected mode
-  interface (AX=4F0Ah), no modes of more colours but 141h.
+  that changed are drawn, about 30 times a second. The protected mode
+  interface (AX=4F0Ah) is 32 bit code in the ROM that a program copies
+  and calls: the window and the start as INT 10h, which the DPMI host
+  passes on, the palette through the DAC's ports (Allegro's VESA 2.0
+  drivers do not work without it). No modes of more colours but 141h.
 - INT 13h: the disk image as floppy drive 00h (geometry from its BPB);
   writes go to memory only. Hard disks from native drivers are drives
   80h and up (BIOS data area 40:75h): CHS functions with a 255/63

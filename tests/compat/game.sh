@@ -14,11 +14,18 @@
 # With "liquiwar" it is Liquid War 5 (Christian Mauduit, GPL; also from
 # the FreeDOS games repository): a 32 bit DJGPP program with Allegro, a
 # DPMI client with its own keyboard and timer handlers, in the 360x240 and
-# 320x240 modes of the VGA ("-vga": not the VESA modes). Its menu must
-# look the same on both; then Enter starts a match, whose pictures must
-# change.
+# 320x240 modes of the VGA (NOVESA.COM before it: the game takes a VESA
+# mode where its library can use one, which is not on both the same). Its
+# menu must look the same on both; then Enter starts a match, whose
+# pictures must change.
 #
-# Usage: tests/compat/game.sh [kernel.sys [kiloblas|liquiwar]]
+# With "liquivesa" it is Liquid War without "-vga", on the UEFI boot only:
+# Allegro's VESA 2.0 driver sets mode 101h (640x480 in 256 colours), which
+# takes the monitor's VESA BIOS with its protected mode interface (the
+# emulated card's BIOS has none: there the game stays with the VGA). The
+# menu must fill 640x480; then a match as above (vesagamecheck.py).
+#
+# Usage: tests/compat/game.sh [kernel.sys [kiloblas|liquiwar|liquivesa]]
 
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -27,7 +34,8 @@ KERNEL=$(realpath "${1:-$ROOT/_output/gcc/kgc8632.sys}")
 NAME=${2:-kiloblas}
 case $NAME in
   kiloblas) RUN=KFILE1.EXE; CHECK=; LABEL="GAME TEST" ;;
-  liquiwar) RUN="LWDOS.EXE -vga -silent"; CHECK="360x240 8"; LABEL="GAME DPMI TEST" ;;
+  liquiwar) RUN="LWDOS.EXE -vga -silent"; CHECK="360x240 8"; LABEL="GAME DPMI TEST"; PRE=NOVESA.COM ;;
+  liquivesa) RUN="LWDOS.EXE -silent"; LABEL="GAME VESA TEST"; VESA=1; NAME=liquiwar ;;
   *) echo "no such game: $NAME"; exit 1 ;;
 esac
 GAME=${GAMEDIR:-/opt/games/$NAME}
@@ -47,6 +55,7 @@ make -s -C "$ROOT/mdvmm"
 cd "$WORK"
 "$ROOT/release/build.sh" $VER > build.log 2>&1 || { tail -20 build.log; exit 1; }
 "$NASM" -f bin -o poweroff.com "$ROOT/tests/mdvmm/poweroff.asm"
+"$NASM" -f bin -o novesa.com "$HERE/novesa.asm"
 
 # the game's disk: one FAT16 partition at 1 MB
 make_disk() {
@@ -69,15 +78,16 @@ cp "$OUT/modernDOS-$VER-bios.img" bios.img
 PART=$((1008 * 512))
 make_disk bios-hd.img
 mtype -i bios.img@@$PART ::AUTOEXEC.BAT > autoexec.bat
-printf '%s\r\n' 'D:' 'CD \KB' "$RUN" 'C:\POWEROFF.COM' >> autoexec.bat
+printf '%s\r\n' ${PRE:+"C:\\$PRE"} 'D:' 'CD \KB' "$RUN" 'C:\POWEROFF.COM' >> autoexec.bat
 mdel -i bios.img@@$PART ::AUTOEXEC.BAT
 mcopy -i bios.img@@$PART autoexec.bat ::AUTOEXEC.BAT
 mcopy -i bios.img@@$PART poweroff.com ::POWEROFF.COM
+mcopy -i bios.img@@$PART novesa.com ::NOVESA.COM
 
 # UEFI: a boot disk of its own, the game on an AHCI disk (C:)
 make_disk uefi-hd.img
 printf 'DEVICE=A:\\HIMEMX.EXE\r\nDOS=HIGH\r\nFILES=40\r\nSHELL=A:\\COMMAND.COM A:\\ /E:1024 /P\r\n' > fdconfig.sys
-printf '%s\r\n' '@ECHO OFF' 'PATH A:\' 'C:' 'CD \KB' "$RUN" 'A:\POWEROFF.COM' > autoexec.bat
+printf '%s\r\n' '@ECHO OFF' 'PATH A:\' ${PRE:+"A:\\$PRE"} 'C:' 'CD \KB' "$RUN" 'A:\POWEROFF.COM' > autoexec.bat
 "$NASM" "$TEST/ldosboot/boot.asm" -w-user -I"$TEST/lmacros/" \
   -D_COMPAT_FREEDOS=1 -D_LBA=0 -D_USE_PART_INFO=0 -D_QUERY_GEOMETRY=0 \
   -D_FAT12 -D_UNIT=00h -D_CHS_SECTORS=36 -D_CHS_HEADS=2 -o boot.bin
@@ -87,7 +97,7 @@ printf '%s\r\n' '@ECHO OFF' 'PATH A:\' 'C:' 'CD \KB' "$RUN" 'A:\POWEROFF.COM' > 
   -D_WARN_DEFAULT_OFF=1 -D_WARN_TOOMANYFAT=0 -D_WARN_ALIGNDATA=0 \
   -D_MBR_PART_TYPE=ptFAT12 -D_BPE=12 -D_SPC=2 -D_SPI=5760 \
   -D_SPF=9 -D_NUMROOT=224 -D_CHS_SECTORS=36 -D_CHS_HEADS=2 -D_UNIT=00h -o boot.img
-for f in /opt/fdos/bin/command.com /opt/fdos/bin/himemx.exe autoexec.bat poweroff.com; do
+for f in /opt/fdos/bin/command.com /opt/fdos/bin/himemx.exe autoexec.bat poweroff.com novesa.com; do
   mcopy -i boot.img "$f" "::$(basename "$f" | tr a-z A-Z)"
 done
 dd if=/dev/zero of=esp.img bs=1M count=16 status=none
@@ -138,12 +148,18 @@ PY
   grep -a "^vga: \|^bios: \(VBE\|video\)\|^dpmi: \|^v86: a program\|^kbd: \|PANIC" -A5 debug.log | head -12 | sed 's/^/   monitor: /' || true
   if grep -aq "PANIC" debug.log; then echo "  FAIL $name: monitor panic"; fail=1; fi
 }
-play bios qemu-system-i386 -m 128 -drive file=bios.img,format=raw,if=ide -drive file=bios-hd.img,format=raw,if=ide
+[ -n "$VESA" ] || play bios qemu-system-i386 -m 128 -drive file=bios.img,format=raw,if=ide -drive file=bios-hd.img,format=raw,if=ide
 play uefi qemu-system-x86_64 -m 256 -bios "$OVMF" -drive file=esp.img,format=raw,if=ide \
   -device ahci,id=ahci -drive id=hd,file=uefi-hd.img,format=raw,if=none -device ide-hd,drive=hd,bus=ahci.0
 
 [ -n "$SHOTS" ] && mkdir -p "$SHOTS" && cp "$WORK"/*.ppm "$SHOTS"/ 2>/dev/null || true
-if python3 "$HERE/gamecheck.py" "$WORK/bios" "$WORK/uefi" $CHECK; then
+if [ -n "$VESA" ]; then
+  if python3 "$HERE/vesagamecheck.py" "$WORK/uefi" debug.log; then
+    echo "  ok   the game in VESA mode 101h on UEFI: its menu in 640x480, then a match"
+  else
+    echo "  FAIL the game in VESA mode 101h on UEFI"; fail=1
+  fi
+elif python3 "$HERE/gamecheck.py" "$WORK/bios" "$WORK/uefi" $CHECK; then
   echo "  ok   the game's still screens look the same on the BIOS edition and on UEFI"
 else
   echo "  FAIL the game's screens on UEFI are not those of the BIOS edition"; fail=1

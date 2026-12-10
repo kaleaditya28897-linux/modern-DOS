@@ -182,6 +182,7 @@ int vesa_enter(uint16_t number, int keep);
 int vesa_bank(int set, uint16_t *bank);
 int vesa_pitch(int set, uint32_t *bytes, uint32_t *lines);
 int vesa_start(int set, uint16_t *x, uint16_t *y);
+int vesa_first(uint32_t first);
 void vesa_palette(int set, uint32_t first, uint32_t count, uint8_t *table);
 uint32_t vesa_lfb(void);                        /* physical address of video memory */
 int vga_lfb_page(uint32_t phys);                /* 1: a page of it */

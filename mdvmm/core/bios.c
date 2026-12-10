@@ -28,7 +28,7 @@ enum rom_id {
   R_DPT, R_CONFIG, R_STUB_BP, R_STUB_ENTRY, R_STUB_PSP, R_STUB_RETF,
   R_IRQ0, R_IRQ1, R_IRQ_MASTER, R_IRQ_SLAVE, R_IRET,
   R_VBE_OEM, R_VBE_VENDOR, R_VBE_PRODUCT, R_VBE_REV, R_VBE_MODES,
-  R_INT33, R_VBE_WINFUNC,
+  R_INT33, R_VBE_WINFUNC, R_VBE_PM, R_VBE_PM_END,
   R_COUNT
 };
 
@@ -446,6 +446,12 @@ static void vbe(struct frame *f)
     case 0x07:                          /* display start: 0,0 only */
       if (vesa_current())
       {
+        if (BL(f) == 0x7e)              /* from the protected mode interface: DX:CX, four bytes each */
+        {
+          if (!vesa_first(((uint32_t)DX(f) << 16 | CX(f)) * 4))
+            return;
+          break;
+        }
         if ((BL(f) & 0x7f) > 1 || !vesa_start(BL(f) != 1, &CX(f), &DX(f)))
           return;
         if (BL(f) == 1)
@@ -466,6 +472,13 @@ static void vbe(struct frame *f)
       if (BL(f) > 1)
         return;
       BH(f) = 6;
+      break;
+    case 0x0a:                          /* protected mode interface: the table in the ROM */
+      if (BL(f) != 0 || !vesa_mode(0))
+        return;
+      f->es = ROM_SEG;
+      DI(f) = rom[R_VBE_PM];
+      CX(f) = (uint16_t)(rom[R_VBE_PM_END] - rom[R_VBE_PM]);
       break;
     case 0x09:                          /* colours: BL 0 (80h) set, 1 get; DX first, CX of them, ES:DI */
       if (!vesa_current() || (BL(f) & 0x7f) > 1)

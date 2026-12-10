@@ -20,7 +20,7 @@
 #define HALF  ((unsigned long)WIDTH * LINES / 2)
 
 static int ok = 1;
-static unsigned vbe_bx;                 /* BX of the last call */
+static unsigned vbe_bx, vbe_cx;         /* BX, CX of the last call */
 
 static void say(const char *s)
 {
@@ -51,6 +51,17 @@ struct rmregs {
   unsigned short flags, es, ds, fs, gs, ip, cs, sp, ss;
 };
 #pragma pack(pop)
+
+static unsigned char *vbe_table;         /* ES:DI of the last call */
+static unsigned char pm_code[1024];     /* the protected mode interface, copied */
+
+/* its functions: called in this program's own code segment */
+static void pm_window(void *fn, unsigned bank);
+#pragma aux pm_window = "xor ebx, ebx" "call eax" parm [eax] [edx] modify [ebx];
+static void pm_start(void *fn, unsigned low, unsigned high);
+#pragma aux pm_start = "xor ebx, ebx" "call eax" parm [eax] [ecx] [edx] modify [ebx];
+static void pm_palette(void *fn, void *table, unsigned first, unsigned count);
+#pragma aux pm_palette = "xor ebx, ebx" "call eax" parm [eax] [edi] [edx] [ecx] modify [ebx];
 
 static unsigned short dos_seg;          /* 512 bytes of DOS memory */
 static unsigned char *block;
@@ -91,6 +102,8 @@ static unsigned vbe(unsigned ax, unsigned bx, unsigned cx, unsigned *dx)
   if (dx)
     *dx = (unsigned)rm.edx & 0xffff;
   vbe_bx = (unsigned)rm.ebx & 0xffff;
+  vbe_cx = (unsigned)rm.ecx & 0xffff;
+  vbe_table = (unsigned char *)(((unsigned long)rm.es << 4) + (rm.edi & 0xffff));
   return (unsigned)rm.eax & 0xffff;
 }
 
@@ -133,6 +146,7 @@ static unsigned vbe(unsigned ax, unsigned bx, unsigned cx, unsigned *dx)
   if (dx)
     *dx = r.x.dx;
   vbe_bx = r.x.bx;
+  vbe_cx = r.x.cx;
   return r.x.ax;
 }
 
@@ -171,7 +185,7 @@ int main(void)
 {
   union REGS r;
   unsigned long t, i, lfb;
-  unsigned dx, n, listed = 0, mode, attrs, red, green, blue, vesa_pal;
+  unsigned dx, n, listed = 0, mode, attrs, red, green, blue, vesa_pal, pm = 0;
 #ifdef __386__
   unsigned short *list;
   unsigned char *screen;
@@ -274,6 +288,45 @@ int main(void)
   bank(1);
   check(WINDOW[100] == 1, "bank 1 reads back");
 #endif
+  /* the length of a line; the first line shown: the second, the first again */
+  check(vbe(0x4f06, 1, 0, 0) == 0x004f && vbe_bx == WIDTH && vbe_cx == WIDTH, "the length of a line");
+  dx = 1;
+  check(vbe(0x4f07, 0, 0, &dx) == 0x004f, "set the first line shown");
+  dx = 99;
+  check(vbe(0x4f07, 1, 0, &dx) == 0x004f && dx == 1 && vbe_cx == 0, "the first line shown");
+  dx = 0;
+  check(vbe(0x4f07, 0, 0, &dx) == 0x004f, "the first line shown: the top again");
+
+#ifdef __386__
+  /* the protected mode interface, where there is one: the window, the
+     start and a colour (3: blue) by calls into a copy of its code */
+  if (vbe(0x4f0a, 0, 0, 0) == 0x004f && vbe_cx >= 8 && vbe_cx <= sizeof(pm_code))
+  {
+    static unsigned char blue[4] = { 63, 0, 0, 0 };
+    unsigned short *offs = (unsigned short *)pm_code;
+
+    pm = 1;
+    memcpy(pm_code, vbe_table, vbe_cx);
+    pm_window(pm_code + offs[0], 3);
+    dx = 0;
+    check(vbe(0x4f05, 0x0100, 0, &dx) == 0x004f && dx == 3 && WINDOW[5] == 2 && WINDOW[4] == 2, "pm: the window");
+    pm_window(pm_code + offs[0], 0);
+    check(WINDOW[0] == 1, "pm: the window back");
+    pm_start(pm_code + offs[1], WIDTH * 2 / 4, 0);
+    dx = 99;
+    check(vbe(0x4f07, 1, 0, &dx) == 0x004f && dx == 2 && vbe_cx == 0, "pm: the first line shown");
+    pm_start(pm_code + offs[1], 0, 0);
+    dx = 99;
+    check(vbe(0x4f07, 1, 0, &dx) == 0x004f && dx == 0, "pm: the top again");
+    pm_palette(pm_code + offs[2], blue, 3, 1);
+    outp(0x3c7, 3);
+    red = inp(0x3c9);
+    green = inp(0x3c9);
+    blue[1] = (unsigned char)inp(0x3c9);
+    check(red == 0 && green == 0 && blue[1] == 63, "pm: a colour");
+  }
+#endif
+
   dx = 0;
   check(vbe(0x4f05, 0x0100, 0, &dx) == 0x004f && dx == 1 - (sizeof(int) == 4), "the bank that is set");
   dx = 0x7fff;
@@ -298,6 +351,8 @@ int main(void)
   memset(&r, 0, sizeof(r));
   RW(r).ax = 0x0003;
   INT86(0x10, &r, &r);
+  if (sizeof(int) == 4)
+    printf("vesa: protected mode interface: %s\n", pm ? "used" : "not there");
   printf("vesa: %u bit, mode %Xh, %ux%u, colour 1 %u/%u/%u, colour 2 by the %s BIOS: %s\n",
          (unsigned)(sizeof(int) * 8), mode, WIDTH, LINES, red, green, blue, vesa_pal ? "VESA" : "VGA",
          ok && mode == MODE ? "all ok" : "FAILED");
