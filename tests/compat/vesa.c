@@ -7,8 +7,16 @@
    becomes red (colour 1, set through the DAC ports), the lower half green
    (colour 2: INT 10h AX=4F09h, or AX=1010h on a card without it);
    "VGA: showing v16" (v32) on the debug port tells the test to take its
-   picture. */
+   picture.
+
+   With mode numbers (hexadecimal) as arguments it is those modes in turn,
+   each with less ado: the mode information against what the mode is
+   known to be, the two halves in red and green - with two or three bytes
+   a pixel by the masks of the mode information - written line by line
+   (through the window, or in one piece under DOS/4GW), and the picture
+   ("VGA: showing v112-16"). */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <conio.h>
 #include <dos.h>
@@ -181,7 +189,130 @@ static void bank(unsigned n)
   check(vbe(0x4f05, 0, 0, &dx) == 0x004f, "set the bank");
 }
 
-int main(void)
+/* what the VESA modes are: 15 bits a pixel are five each of 16 */
+static const struct known { unsigned mode, w, h, bits; } known[] = {
+  { 0x100, 640, 400, 8 }, { 0x101, 640, 480, 8 }, { 0x103, 800, 600, 8 }, { 0x105, 1024, 768, 8 },
+  { 0x110, 640, 480, 15 }, { 0x111, 640, 480, 16 }, { 0x112, 640, 480, 24 },
+  { 0x113, 800, 600, 15 }, { 0x114, 800, 600, 16 }, { 0x115, 800, 600, 24 },
+  { 0x116, 1024, 768, 15 }, { 0x117, 1024, 768, 16 }, { 0x118, 1024, 768, 24 } };
+
+static unsigned char line_red[1024 * 4], line_green[1024 * 4];
+
+/* a colour as a pixel of the mode: by the masks of its information */
+static unsigned long pixel(unsigned r, unsigned g, unsigned b)
+{
+  return (unsigned long)(r >> (8 - block[0x1f])) << block[0x20] |
+         (unsigned long)(g >> (8 - block[0x21])) << block[0x22] |
+         (unsigned long)(b >> (8 - block[0x23])) << block[0x24];
+}
+
+static int one_mode(unsigned m)
+{
+  union REGS r;
+  const struct known *k = 0;
+  unsigned long t, lfb, off, red_px, green_px;
+  unsigned i, y, px, line, got, was = ok;
+  char tag[40];
+#ifdef __386__
+  unsigned char *screen;
+#else
+  unsigned cur = 0xffff;
+#endif
+
+  ok = 1;
+  for (i = 0; i < sizeof(known) / sizeof(known[0]); i++)
+    if (known[i].mode == m)
+      k = &known[i];
+  memset(block, 0, 256);
+  if (!k || vbe(0x4f01, 0, m, 0) != 0x004f || !(*(unsigned short *)block & 1))
+  {
+    printf("vesa: %u bit, mode %Xh: not there\n", (unsigned)(sizeof(int) * 8), m);
+    ok = was;
+    return 0;
+  }
+  px = (block[0x19] + 7u) / 8;
+  line = *(unsigned short *)(block + 0x10);
+  lfb = *(unsigned long *)(block + 0x28);
+  check(*(unsigned short *)(block + 0x12) == k->w && *(unsigned short *)(block + 0x14) == k->h, "the mode's size");
+  check(block[0x19] == k->bits || (k->bits == 15 && block[0x19] == 16), "bits a pixel");
+  check(block[0x1b] == (k->bits == 8 ? 4 : 6), "packed pixels or direct colour");
+  check(line >= k->w * px && line <= sizeof(line_red), "the length of a line");
+  if (k->bits > 8)
+    check(block[0x1f] == (k->bits == 24 ? 8 : 5) && block[0x21] == (k->bits == 24 ? 8 : k->bits == 16 ? 6 : 5) &&
+          block[0x23] == (k->bits == 24 ? 8 : 5), "bits of red, green, blue");
+  red_px = k->bits == 8 ? 1 : pixel(255, 0, 0);
+  green_px = k->bits == 8 ? 2 : pixel(0, 255, 0);
+  for (i = 0; i < k->w; i++)
+  {
+    memcpy(line_red + i * px, &red_px, px);
+    memcpy(line_green + i * px, &green_px, px);
+  }
+
+#ifdef __386__
+  check(vbe(0x4f02, m | 0x4000, 0, 0) == 0x004f, "set the mode");
+#else
+  winfunc = *(winfn_t **)(block + 0x0c);
+  check(winfunc != 0, "window function");
+  check(vbe(0x4f02, m, 0, 0) == 0x004f, "set the mode");
+#endif
+  check(vbe(0x4f03, 0, 0, 0) == 0x004f, "the mode that is set");
+  got = vbe_bx & 0x1ff;
+  check(got == m, "the mode that is set is this one");
+  if (k->bits == 8)
+  {
+    outp(0x3c8, 1);                     /* colours 1 and 2: red and green */
+    outp(0x3c9, 63);
+    outp(0x3c9, 0);
+    outp(0x3c9, 0);
+    outp(0x3c9, 0);
+    outp(0x3c9, 63);
+    outp(0x3c9, 0);
+  }
+#ifdef __386__
+  screen = map(lfb, (unsigned long)line * k->h);
+  check(screen != 0, "DPMI 0800h");
+  for (y = 0; screen && y < k->h; y++)
+    memcpy(screen + (unsigned long)y * line, y < k->h / 2 ? line_red : line_green, k->w * px);
+  check(screen && !memcmp(screen + (unsigned long)(k->h - 1) * line, line_green, k->w * px) &&
+        !memcmp(screen, line_red, k->w * px), "video memory reads back");
+#else
+  for (y = 0; y < k->h; y++)
+  {
+    unsigned char *src = y < k->h / 2 ? line_red : line_green;
+    unsigned left = k->w * px;
+
+    off = (unsigned long)y * line;
+    while (left)                        /* a line may go on in the next bank */
+    {
+      unsigned at = (unsigned)(off & 0xffffu), n = at && left > 0u - at ? 0u - at : left;
+      if ((unsigned)(off >> 16) != cur)
+        bank(cur = (unsigned)(off >> 16));
+      _fmemcpy(WINDOW + at, src, n);
+      src += n;
+      off += n;
+      left -= n;
+    }
+  }
+  bank(0);
+  check(!_fmemcmp(WINDOW, line_red, k->w * px), "the first line reads back");
+  (void)lfb;
+#endif
+
+  sprintf(tag, "VGA: showing v%x-%u\r\n", m, (unsigned)(sizeof(int) * 8));
+  say(tag);
+  for (t = ticks(); ticks() - t < 55;)  /* three seconds */
+    ;
+  memset(&r, 0, sizeof(r));
+  RW(r).ax = 0x0003;
+  INT86(0x10, &r, &r);
+  printf("vesa: %u bit, mode %Xh, %ux%u, %u bits a pixel: %s\n", (unsigned)(sizeof(int) * 8), got, k->w, k->h,
+         k->bits, ok ? "all ok" : "FAILED");
+  i = ok;
+  ok = was && ok;
+  return !i;
+}
+
+int main(int argc, char **argv)
 {
   union REGS r;
   unsigned long t, i, lfb;
@@ -194,6 +325,14 @@ int main(void)
 #else
   unsigned short far *list;
 #endif
+
+  if (argc > 1)
+  {
+    int bad = 0;
+    for (n = 1; n < (unsigned)argc; n++)
+      bad |= one_mode((unsigned)strtoul(argv[n], 0, 16));
+    return bad;
+  }
 
   /* the card and its modes */
   memcpy(block, "VBE2", 4);

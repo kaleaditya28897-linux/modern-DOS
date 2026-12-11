@@ -265,7 +265,7 @@ static void vbe_info(struct frame *f)
   }
   else
     *(uint32_t *)(b + 14) = (uint32_t)ROM_SEG << 16 | rom[R_VBE_MODES];
-  *(uint16_t *)(b + 18) = (uint16_t)(boot.fb_size >> 16);
+  *(uint16_t *)(b + 18) = (uint16_t)((boot.fb_size > vesa_size() ? boot.fb_size : vesa_size()) >> 16);
   if (vbe2)
   {
     *(uint16_t *)(b + 20) = 0x0100;
@@ -305,33 +305,44 @@ static void vbe_mode_info(struct frame *f)
   b[0x3c] = 8; b[0x3d] = 24;
 }
 
-/* one of the modes of 256 colours: a window at A000h that moves, or all
-   of video memory at its physical address */
+/* one of the monitor's modes: a window at A000h that moves, or all of
+   video memory at its physical address */
 static void vesa_mode_info(struct frame *f, const struct vesa_mode *m)
 {
   uint8_t *b = rm_ptr(f->es, DI(f));
-  uint8_t pages = (uint8_t)(VESA_MEM / ((uint32_t)m->w * m->h) - 1);
+  uint16_t line = (uint16_t)(m->w * VESA_BYTES(m));
+  uint8_t pages = (uint8_t)(vesa_size() / ((uint32_t)line * m->h) - 1);
+  /* red, green, blue and the rest: bits and where */
+  static const uint8_t masks[3][8] = {
+    { 5, 10, 5, 5, 5, 0, 1, 15 }, { 5, 11, 6, 5, 5, 0, 0, 0 }, { 8, 16, 8, 8, 8, 0, 0, 0 } };
 
   memset(b, 0, 256);
-  *(uint16_t *)b = 0x9f;                /* supported, BIOS text, color, graphics, window and LFB */
+  /* supported, color, graphics, window and LFB; with a palette also BIOS text */
+  *(uint16_t *)b = m->bpp == 8 ? 0x9f : 0x9b;
   b[0x02] = 7;                          /* window A: there, read, write */
   *(uint16_t *)(b + 0x04) = 64;         /* granularity, KB */
   *(uint16_t *)(b + 0x06) = 64;         /* size */
   *(uint16_t *)(b + 0x08) = 0xa000;
   *(uint32_t *)(b + 0x0c) = (uint32_t)ROM_SEG << 16 | rom[R_VBE_WINFUNC];
-  *(uint16_t *)(b + 0x10) = m->w;
+  *(uint16_t *)(b + 0x10) = line;
   *(uint16_t *)(b + 0x12) = m->w;
   *(uint16_t *)(b + 0x14) = m->h;
   b[0x16] = 8;
   b[0x17] = 16;
   b[0x18] = 1;                          /* planes */
-  b[0x19] = 8;                          /* bits per pixel */
+  b[0x19] = (uint8_t)m->bpp;            /* bits per pixel */
   b[0x1a] = 1;                          /* banks */
-  b[0x1b] = 4;                          /* packed pixels */
+  b[0x1b] = m->bpp == 8 ? 4 : 6;        /* packed pixels, direct colour */
   b[0x1d] = pages;
   b[0x1e] = 1;
+  if (m->bpp > 8)
+  {
+    const uint8_t *k = masks[m->bpp == 15 ? 0 : m->bpp == 16 ? 1 : 2];
+    memcpy(b + 0x1f, k, 8);
+    memcpy(b + 0x36, k, 8);             /* the same seen in one piece */
+  }
   *(uint32_t *)(b + 0x28) = vesa_lfb();
-  *(uint16_t *)(b + 0x32) = m->w;
+  *(uint16_t *)(b + 0x32) = line;
   b[0x34] = pages;
   b[0x35] = pages;
 }
@@ -424,16 +435,21 @@ static void vbe(struct frame *f)
       if (vesa_current())
       {
         /* BL 0: set in pixels (CX), 1: get, 2: set in bytes (BX), 3: the longest */
-        uint32_t bytes = BL(f) == 0 ? CX(f) : BX(f), lines;
+        uint32_t px = VESA_BYTES(vesa_current());
+        uint32_t bytes = BL(f) == 0 ? CX(f) * px : BX(f), lines;
         if (BL(f) == 3)
         {
-          bytes = VESA_MEM / vesa_current()->h;
-          BX(f) = CX(f) = (uint16_t)(bytes > 4096 ? 4096 : bytes);
+          bytes = vesa_size() / vesa_current()->h;
+          if (bytes > 16384)
+            bytes = 16384;
+          BX(f) = (uint16_t)bytes;
+          CX(f) = (uint16_t)(bytes / px);
           break;
         }
         if (BL(f) > 2 || !vesa_pitch(BL(f) != 1, &bytes, &lines))
           return;
-        BX(f) = CX(f) = (uint16_t)bytes;
+        BX(f) = (uint16_t)bytes;
+        CX(f) = (uint16_t)(bytes / px);
         DX(f) = (uint16_t)lines;
         break;
       }
@@ -1548,7 +1564,7 @@ void bios_init(void)
                                            have none: the status reads FFh) */
   apic_setup();                         /* PIC interrupts to the CPU, 8254 on IRQ0 */
   timer_selftest();
-  vga_init();                           /* video memory of the VESA modes: one piece of the pool */
+  vga_init();                           /* video memory of the VESA modes: off DOS's extended memory */
   nic_init();                           /* network cards (their clock needs the timer) */
 
   serial_init();

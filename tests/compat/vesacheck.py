@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Check a QEMU screendump of tests/compat/vesa.c: a picture of 640x480 (or
-a whole multiple of it), its upper half red, its lower half green, black
-around it.
+of the size given; or a whole multiple of it), its upper half red, its
+lower half green, black around it.
 
-Usage: vesacheck.py shot.ppm"""
+Usage: vesacheck.py shot.ppm [width height]"""
 import sys
 
 
 def main():
+    W, H = (int(sys.argv[2]), int(sys.argv[3])) if len(sys.argv) > 3 else (640, 480)
     d = open(sys.argv[1], "rb").read()
     parts = d.split(b"\n", 3)
     w, h = map(int, parts[1].split())
@@ -29,9 +30,9 @@ def main():
         return 1
     top, bottom, left, right = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
     pw, ph = right - left, bottom - top
-    k = pw // 640
+    k = pw // W
     mid = top + ph // 2
-    good = (k >= 1 and pw == 640 * k and ph == 480 * k and len(rows) == ph and len(cols) == pw and
+    good = (k >= 1 and pw == W * k and ph == H * k and len(rows) == ph and len(cols) == pw and
             all(kind(x, y) == "red" for x in (left, w // 2, right - 1) for y in (top, mid - 1)) and
             all(kind(x, y) == "green" for x in (left, w // 2, right - 1) for y in (mid, bottom - 1)))
     print("     %dx%d, the picture %dx%d at %d,%d; red down to line %d" % (w, h, pw, ph, left, top, mid - 1 - top))

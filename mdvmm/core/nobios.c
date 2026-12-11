@@ -54,9 +54,9 @@ int vga_active(void)
   return 0;
 }
 
-int vga_lfb_page(uint32_t phys)
+uint32_t vga_lfb_phys(uint32_t a)
 {
-  (void)phys;
+  (void)a;
   return 0;
 }
 

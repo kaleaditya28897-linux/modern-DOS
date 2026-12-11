@@ -53,6 +53,8 @@ printf '%s\r\n' '@ECHO OFF' 'SET WATCOM=A:\W' 'SET INCLUDE=A:\W\H' 'PATH A:\;A:\
   'ECHO === EGA 32' 'EGA32.EXE 12 0d' \
   'ECHO === VESA 16' 'VESA16.EXE' \
   'ECHO === VESA 32' 'VESA32.EXE' \
+  'ECHO === VESAM 16' 'VESA16.EXE 100 103 105 111 112' \
+  'ECHO === VESAM 32' 'VESA32.EXE 110 114 118' \
   'ECHO === end' 'A:\POWEROFF.COM' > autoexec.bat
 "$NASM" "$TEST/ldosboot/boot.asm" -w-user -I"$TEST/lmacros/" \
   -D_COMPAT_FREEDOS=1 -D_LBA=0 -D_USE_PART_INFO=0 -D_QUERY_GEOMETRY=0 \
@@ -84,15 +86,16 @@ mcopy -i esp.img "$ROOT/mdvmm/build/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
 mcopy -i esp.img boot.img ::/MDOS/BOOT.IMG
 
 echo "== booting"
-python3 "$HERE/vgawatch.py" debug.log mon.sock "$WORK/vga" 16 32 12-16 10-16 0d-16 0e-16 12-32 0d-32 v16 v32 &
+python3 "$HERE/vgawatch.py" debug.log mon.sock "$WORK/vga" 16 32 12-16 10-16 0d-16 0e-16 12-32 0d-32 v16 v32 \
+  v100-16 v103-16 v105-16 v111-16 v112-16 v110-32 v114-32 v118-32 &
 WATCH=$!
-timeout --foreground 460 qemu-system-x86_64 -m 256 -bios "$OVMF" -display none \
+timeout --foreground 560 qemu-system-x86_64 -m 256 -bios "$OVMF" -display none \
   -drive file=esp.img,format=raw,if=ide -nic user,model=e1000 \
   -debugcon file:debug.log -serial file:serial.log -monitor unix:mon.sock,server,nowait \
   -no-reboot </dev/null || true
 kill $WATCH 2>/dev/null || true
 sed 's/\r//g; s/\x1b\[[0-9;]*[A-Za-z]//g' serial.log | tr -d '\000' | grep -av '^$' > screen.txt
-sed -n '/^=== real mode/,$p' screen.txt | grep -av "^  ok " | head -60 | sed 's/^/   /'
+sed -n '/^=== real mode/,$p' screen.txt | grep -av "^  ok " | head -100 | sed 's/^/   /'
 grep -a "^v86: a program\|^vga: \|PANIC" -A6 debug.log | head -12 | sed "s/^/   monitor: /" || true
 
 fail=0
@@ -123,5 +126,13 @@ done
 if section "VESA 32" | grep -aq "vesa: protected mode interface: used"; then
   echo "  ok   UEFI: VESA protected mode interface: the window, the start, a colour"
 else echo "  FAIL UEFI: VESA protected mode interface"; fail=1; fi
+for shot in 100-16:640x400:8 103-16:800x600:8 105-16:1024x768:8 111-16:640x480:16 112-16:640x480:24 \
+            110-32:640x480:15 114-32:800x600:16 118-32:1024x768:24; do
+  IFS=: read tag size depth <<< "$shot"; mode=${tag%-*}; bits=${tag#*-}
+  if section "VESAM $bits" | grep -aq "vesa: $bits bit, mode ${mode}h, $size, $depth bits a pixel: all ok" &&
+     python3 "$HERE/vesacheck.py" vgav$tag.ppm ${size%x*} ${size#*x}; then
+    echo "  ok   UEFI: VESA mode ${mode}h ($size, $depth bits a pixel), $bits bit"
+  else echo "  FAIL UEFI: VESA mode ${mode}h ($size, $depth bits a pixel), $bits bit"; grep -a "^VESA: failed" debug.log | sort -u | sed "s/^/     /"; fail=1; fi
+done
 grep -aq "^=== end" screen.txt && echo "  ok   UEFI: ran to the end" || { echo "  FAIL UEFI: did not run to the end"; fail=1; }
 if [ $fail = 0 ]; then echo "COMPAT UEFI TEST: success"; exit 0; else echo "COMPAT UEFI TEST: failure"; exit 1; fi

@@ -83,6 +83,8 @@ printf '%s\r\n' 'SET WATCOM=C:\WATCOM' 'SET INCLUDE=C:\WATCOM\H' 'PATH C:\MDOS;C
   'ECHO === EGA 32 >>C:\OUT.TXT' 'EGA32.EXE 12 0d >>C:\OUT.TXT' \
   'ECHO === VESA 16 >>C:\OUT.TXT' 'VESA16.EXE >>C:\OUT.TXT' \
   'ECHO === VESA 32 >>C:\OUT.TXT' 'VESA32.EXE >>C:\OUT.TXT' \
+  'ECHO === VESAM 16 >>C:\OUT.TXT' 'VESA16.EXE 100 103 105 111 112 >>C:\OUT.TXT' \
+  'ECHO === VESAM 32 >>C:\OUT.TXT' 'VESA32.EXE 110 114 118 >>C:\OUT.TXT' \
   'ECHO === end >>C:\OUT.TXT' 'POWEROFF.COM' >> autoexec.bat
 mdel -i disk.img@@$PART ::AUTOEXEC.BAT
 mcopy -i disk.img@@$PART autoexec.bat ::AUTOEXEC.BAT
@@ -92,8 +94,9 @@ echo "== booting"
 qemu-system-i386 -m 128 -display none -drive file=disk.img,format=raw,if=ide \
   -nic user,model=e1000 -debugcon file:debug.log -no-reboot -monitor unix:mon.sock,server,nowait </dev/null &
 QPID=$!
-python3 "$HERE/vgawatch.py" debug.log mon.sock "$WORK/vga" 16 32 12-16 10-16 0d-16 0e-16 12-32 0d-32 v16 v32 &
-for i in $(seq 1 ${COMPAT_TIME:-360}); do kill -0 $QPID 2>/dev/null || break; sleep 1; done
+python3 "$HERE/vgawatch.py" debug.log mon.sock "$WORK/vga" 16 32 12-16 10-16 0d-16 0e-16 12-32 0d-32 v16 v32 \
+  v100-16 v103-16 v105-16 v111-16 v112-16 v110-32 v114-32 v118-32 &
+for i in $(seq 1 ${COMPAT_TIME:-460}); do kill -0 $QPID 2>/dev/null || break; sleep 1; done
 if kill -0 $QPID 2>/dev/null; then    # still there: what is on its screen?
   python3 -c 'import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.connect("mon.sock"); s.sendall(("screendump %s\n" % sys.argv[1]).encode()); time.sleep(1)' \
     "$ROOT/_output/compat-hang.ppm" 2>/dev/null || true
@@ -136,6 +139,14 @@ for bits in 16 32; do
      python3 "$HERE/vesacheck.py" vgav$bits.ppm; then
     echo "  ok   VESA mode 101h (640x480, 256 colours), $bits bit: the window and its banks, video memory in one piece, palette"
   else echo "  FAIL VESA mode 101h, $bits bit"; grep -a "^VESA: failed" debug.log | sed "s/^/     /"; fail=1; fi
+done
+for shot in 100-16:640x400:8 103-16:800x600:8 105-16:1024x768:8 111-16:640x480:16 112-16:640x480:24 \
+            110-32:640x480:15 114-32:800x600:16 118-32:1024x768:24; do
+  IFS=: read tag size depth <<< "$shot"; mode=${tag%-*}; bits=${tag#*-}
+  if section "VESAM $bits" | grep -q "vesa: $bits bit, mode ${mode}h, $size, $depth bits a pixel: all ok" &&
+     python3 "$HERE/vesacheck.py" vgav$tag.ppm ${size%x*} ${size#*x}; then
+    echo "  ok   VESA mode ${mode}h ($size, $depth bits a pixel), $bits bit"
+  else echo "  FAIL VESA mode ${mode}h ($size, $depth bits a pixel), $bits bit"; grep -a "^VESA: failed" debug.log | sort -u | sed "s/^/     /"; fail=1; fi
 done
 grep -q "^=== end" out.txt && echo "  ok   ran to the end" || { echo "  FAIL did not run to the end"; fail=1; }
 if [ $fail = 0 ]; then echo "COMPAT TEST: success"; exit 0; else echo "COMPAT TEST: failure"; exit 1; fi

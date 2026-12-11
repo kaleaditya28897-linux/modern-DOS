@@ -18,6 +18,7 @@
  *   EE000000-EE3FFFFF  DOS session instance data (vm.c INST_BASE)
  *   EE800000-EEFFFFFF  DPMI clients that wait for one they started (dpmi.c NEST_AREA)
  *   EF000000-EF03FFFF  the planes of the monitor's VGA (vga.c PLANES_VIRT)
+ *   EF400000-EF8FFFFF  video memory of the VESA modes (vga.c VESA_VIRT)
  *   EFC00000-EFFFFFFF  temporary physical windows (mm.c KMAP_BASE)
  *   F0000000-          the core and its pool (KBASE)
  *   FFC00000-FFFFFFFF  page tables (recursive mapping)
@@ -172,8 +173,8 @@ uint32_t vm_ticks(void);                /* timer ticks since the start */
 void bios_program_end(void);
 int vga_active(void);
 int vga_enter(int mode, int keep);
-/* the VESA modes of 256 colours (vga.c) */
-struct vesa_mode { uint16_t number, w, h; };
+/* the VESA modes of 256 and more colours (vga.c) */
+struct vesa_mode { uint16_t number, w, h, bpp; };   /* bpp: 8 (palette), 15, 16, 24 */
 void vga_init(void);
 const struct vesa_mode *vesa_mode(int n);       /* the n-th mode there is, or 0 */
 const struct vesa_mode *vesa_find(uint16_t number);
@@ -184,9 +185,10 @@ int vesa_pitch(int set, uint32_t *bytes, uint32_t *lines);
 int vesa_start(int set, uint16_t *x, uint16_t *y);
 int vesa_first(uint32_t first);
 void vesa_palette(int set, uint32_t first, uint32_t count, uint8_t *table);
-uint32_t vesa_lfb(void);                        /* physical address of video memory */
-int vga_lfb_page(uint32_t phys);                /* 1: a page of it */
-#define VESA_MEM 0x100000u
+uint32_t vesa_lfb(void);                        /* the address of video memory, as programs see it */
+uint32_t vga_lfb_phys(uint32_t a);              /* where an address in it is, or 0 */
+uint32_t vesa_size(void);                       /* bytes of video memory */
+#define VESA_BYTES(m) (((m)->bpp + 7u) / 8)
 void vga_leave(void);
 void vga_tick(void);
 int vga_port_in(uint16_t port, int size, uint32_t *v);

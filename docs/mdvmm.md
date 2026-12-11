@@ -151,8 +151,10 @@ programs started by a real mode driver). What they needed from the host:
 - Real mode vectors a program leaves pointing into its own memory when it
   ends are put back to what they were before the program set them.
 
-The same runs draw: mode 13h, the 16 colour modes and the VESA mode 101h
-(640x480 in 256 colours), each from real mode and from DOS/4GW
+The same runs draw: mode 13h, the 16 colour modes, the VESA mode 101h
+(640x480 in 256 colours) and, with less ado, eight more VESA modes of
+8, 15, 16 and 24 bits a pixel up to 1024x768, from real mode and from
+DOS/4GW
 (`vga.c`, `ega.c`, `vesa.c`). The VESA program fills the screen through
 the window at A000h, bank by bank, or through video memory mapped in one
 piece, and reads it back the other way; on the BIOS edition the card is
@@ -262,20 +264,28 @@ The core then sets up a PC (`bios.c`):
   VBE 3.0. Mode 141h is the GOP framebuffer as it is, 32 bpp linear; the
   console stops drawing while it is set (see `docs/gui.md`). The modes
   of 256 colours 100h (640x400), 101h (640x480), 103h (800x600) and 105h
-  (1024x768) are the monitor's, as far as they fit on the framebuffer
-  (`core/vga.c`): 1 MB of video memory in one piece of the pool, seen
+  (1024x768) and those of 32768, 65536 and 16 million colours, 110h-118h
+  (640x480, 800x600, 1024x768 at 15, 16 and 24 bits a pixel) are the
+  monitor's, as far as they fit on the framebuffer (`core/vga.c`):
+  2.5 MB of video memory, taken off the top of DOS's extended memory
+  before DOS starts (with less than 32 MB of that: 1 MB from the pool,
+  and the modes that fit in it), seen
   through a 64 KB window at A000h that moves in steps of 64 KB (AX=4F05h
   and the far call of the mode information) or as a whole at its
-  physical address (DPMI 0800h maps it as memory, not as a device).
+  address (the one after the end of extended memory, as a card's is
+  after the end of RAM; DPMI 0800h maps it as memory, not as a device).
   Functions 00h-03h, 05h, 06h (a line longer than the picture), 07h (the
   first pixel shown: scrolling, page flipping), 08h (the DAC stays at 6
   bits) and 09h (palette); the palette also through the DAC's ports and
-  INT 10h AH=10h, BIOS pixels and text as in the VGA modes. The lines
+  INT 10h AH=10h, BIOS pixels and text as in the VGA modes (not with
+  more than a byte a pixel). The lines
   that changed are drawn, about 30 times a second. The protected mode
   interface (AX=4F0Ah) is 32 bit code in the ROM that a program copies
   and calls: the window and the start as INT 10h, which the DPMI host
   passes on, the palette through the DAC's ports (Allegro's VESA 2.0
-  drivers do not work without it). No modes of more colours but 141h.
+  drivers do not work without it). No modes of 32 bits a pixel but 141h:
+  the desktop takes the first such mode that fits, and that is to be
+  the framebuffer itself.
 - INT 13h: the disk image as floppy drive 00h (geometry from its BPB);
   writes go to memory only. Hard disks from native drivers are drives
   80h and up (BIOS data area 40:75h): CHS functions with a 255/63
@@ -332,7 +342,7 @@ BIOS does, and loads the kernel.
 - UEFI boot: the boot floppy is a RAM copy of the image (writes are
   lost; hard disks are real); USB keyboards only on root ports (no
   hubs, no hotplug), no USB mice; of the VGA modes text, mode 13h (320x200, 256
-  colours), the VESA modes of 256 colours up to 1024x768, mode 13h's unchained relatives ("mode X": four planes, page
+  colours), the VESA modes of 256 and more colours up to 1024x768, mode 13h's unchained relatives ("mode X": four planes, page
   flipping, 320x240, 360 pixels wide) and the 16 colour modes 0Dh, 0Eh, 10h and 12h (up to
   640x480; palette registers of the attribute controller, BIOS pixels and
   text in the graphics modes) - `core/vga.c`: the monitor is the display
@@ -340,8 +350,8 @@ BIOS does, and loads the kernel.
   access to the card's ports is caught with I/O breakpoints; in the planar
   modes A0000h is unmapped and `core/vgaemu.c` runs the instructions that
   touch it. Not: split screen, pixel panning, blinking, the CGA modes
-  04h-06h, the monochrome modes, VESA modes of 16 colours or of more than
-  256 (but for the framebuffer as it is, mode 141h), the VGA's fonts in memory (text in
+  04h-06h, the monochrome modes, VESA modes of 16 colours and text, the
+  VGA's fonts in memory (text in
   graphics modes uses the monitor's 8x16 font, cut to 14 and 8 lines);
   the framebuffer must be below 4 GB
   and 32 bpp RGB/BGR; no ISA DMA (no bounce buffer below 16 MB).

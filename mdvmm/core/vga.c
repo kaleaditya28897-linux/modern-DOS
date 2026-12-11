@@ -26,10 +26,12 @@
  *  - text through INT 10h in the graphics modes (the 8x16 font; 14 and 8
  *    lines of it in the 350 and 200 line modes)
  *  - the VESA modes of 256 colours, 100h (640x400), 101h (640x480), 103h
- *    (800x600) and 105h (1024x768), as far as they fit on the framebuffer:
- *    1 MB of video memory, a byte per pixel, seen through a 64 KB window at
- *    A0000h that moves (INT 10h AX=4F05h) or as a whole at its physical
- *    address (DPMI 0800h). Lines that changed are drawn.
+ *    (800x600) and 105h (1024x768), and those of 32768, 65536 and 16
+ *    million colours, 110h-118h (two or three bytes a pixel), as far as
+ *    they fit on the framebuffer and in video memory (2.5 MB off the top
+ *    of DOS's extended memory; 1 MB if there is little of that): seen through a 64 KB window at A0000h that moves (INT
+ *    10h AX=4F05h) or as a whole at its physical address (DPMI 0800h).
+ *    Lines that changed are drawn.
  * Not here: split screen, pixel panning, blinking, the CGA modes 04h-06h
  * and the monochrome ones 0Fh, 11h. One program at a time has the mode:
  * the one on the display.
@@ -69,9 +71,15 @@ static uint32_t shown_w;
 /* the VESA modes: video memory and the picture that is on the framebuffer
    (both from vga_init), the window's bank, the line length, the start */
 static const struct vesa_mode vesa_modes[] = {
-  { 0x100, 640, 400 }, { 0x101, 640, 480 }, { 0x103, 800, 600 }, { 0x105, 1024, 768 } };
+  { 0x100, 640, 400, 8 }, { 0x101, 640, 480, 8 }, { 0x103, 800, 600, 8 }, { 0x105, 1024, 768, 8 },
+  { 0x110, 640, 480, 15 }, { 0x111, 640, 480, 16 }, { 0x112, 640, 480, 24 },
+  { 0x113, 800, 600, 15 }, { 0x114, 800, 600, 16 }, { 0x115, 800, 600, 24 },
+  { 0x116, 1024, 768, 15 }, { 0x117, 1024, 768, 16 }, { 0x118, 1024, 768, 24 } };
 #define VESA_MODES (sizeof(vesa_modes) / sizeof(vesa_modes[0]))
-static uint32_t vesa_phys;
+static uint32_t vesa_phys, vesa_bytes_total;    /* video memory: where, how much */
+static uint32_t vesa_seen;              /* ... and where programs see it */
+#define VESA_VIRT 0xEF400000u           /* 2 x 2.5 MB (core.h) */
+static uint32_t vesa_px = 1;            /* bytes a pixel */
 static uint8_t *vesa_mem, *vesa_shown;
 static const struct vesa_mode *vesa;    /* the mode that is set */
 static uint32_t vesa_bank_no, vesa_line, vesa_first_byte;
@@ -365,6 +373,7 @@ int vga_enter(int mode, int keep)
     planes_mapped = 1;
   }
   vesa = 0;
+  vesa_px = 1;
   chunky = (uint8_t *)VGA_LIN;
   stride = w;
   W = w;
@@ -434,6 +443,7 @@ void vga_leave(void)
   planar = 0;
   ega = 0;
   vesa = 0;
+  vesa_px = 1;
   ports(0);
   for (i = 0; i < VGA_PAGES; i++)
     map_page(VGA_LIN + (uint32_t)i * 4096, VGA_LIN + (uint32_t)i * 4096, 7);
@@ -442,13 +452,39 @@ void vga_leave(void)
 /* ---------------------------------------------------------------- */
 /* the VESA modes of 256 colours                                    */
 
-/* video memory, once (the pool is still in one piece) */
+/* Video memory, once, and as much again for the picture that is shown:
+   2.5 MB each (1024x768 at three bytes a pixel) from the top of DOS's
+   extended memory, before DOS sees it - the pool is what DPMI clients
+   get. Without extended memory to spare 1 MB each from the pool, while
+   it is in one piece. To programs video memory is at the address after
+   the end of extended memory, as a card's is after the end of RAM. */
 void vga_init(void)
 {
-  if (!boot.fb_phys || !(vesa_phys = page_alloc_contig(2 * VESA_MEM)))
+  uint32_t size, off;
+
+  if (!boot.fb_phys)
     return;
-  vesa_mem = pool_ptr(vesa_phys);
-  vesa_shown = vesa_mem + VESA_MEM;
+  if (boot.xms_size >= 32u << 20)
+  {
+    size = 0x280000;
+    boot.xms_size = (boot.xms_size - 2 * size) & ~0xffffu;
+    vesa_phys = boot.xms_phys + boot.xms_size;
+    for (off = 0; off < 2 * size; off += 4096)
+      if (!map_page(VESA_VIRT + off, vesa_phys + off, 3))
+        panic("vga: no memory for page tables");
+    vesa_mem = (uint8_t *)VESA_VIRT;
+    memset(vesa_mem, 0, 2 * size);
+  }
+  else
+  {
+    size = 0x100000;
+    if (!(vesa_phys = page_alloc_contig(2 * size)))
+      return;
+    vesa_mem = pool_ptr(vesa_phys);
+  }
+  vesa_seen = 0x100000 + boot.xms_size;
+  vesa_bytes_total = size;
+  vesa_shown = vesa_mem + size;
 }
 
 const struct vesa_mode *vesa_mode(int n)
@@ -456,7 +492,8 @@ const struct vesa_mode *vesa_mode(int n)
   uint32_t i;
 
   for (i = 0; vesa_mem && i < VESA_MODES; i++)
-    if (vesa_modes[i].w <= boot.fb_width && vesa_modes[i].h <= boot.fb_height && !n--)
+    if (vesa_modes[i].w <= boot.fb_width && vesa_modes[i].h <= boot.fb_height &&
+        (uint32_t)vesa_modes[i].w * vesa_modes[i].h * VESA_BYTES(&vesa_modes[i]) <= vesa_bytes_total && !n--)
       return &vesa_modes[i];
   return 0;
 }
@@ -477,14 +514,20 @@ const struct vesa_mode *vesa_current(void)
   return active ? vesa : 0;
 }
 
-uint32_t vesa_lfb(void)
+uint32_t vesa_size(void)
 {
-  return vesa_phys;
+  return vesa_bytes_total;
 }
 
-int vga_lfb_page(uint32_t phys)
+uint32_t vesa_lfb(void)
 {
-  return vesa_phys && phys >= vesa_phys && phys < vesa_phys + VESA_MEM;
+  return vesa_seen;
+}
+
+/* an address in video memory, as programs see it: where it is (or 0) */
+uint32_t vga_lfb_phys(uint32_t a)
+{
+  return vesa_phys && a >= vesa_seen && a - vesa_seen < vesa_bytes_total ? vesa_phys + (a - vesa_seen) : 0;
 }
 
 /* INT 10h AX=4F02h with one of the modes (keep: video memory is not
@@ -500,18 +543,19 @@ int vesa_enter(uint16_t number, int keep)
     map_linear(0);
   vesa = m;
   vesa_bank_no = 0;
-  vesa_line = m->w;
+  vesa_px = VESA_BYTES(m);
+  vesa_line = m->w * vesa_px;
   vesa_first_byte = 0;
   vesa_redraw = 1;
   chunky = vesa_mem;
-  stride = m->w;
+  stride = vesa_line;
   W = m->w;
   H = m->h;
   vmode = 0xff;
   ega = 0;
   planar = 0;
   if (!keep)
-    memset(vesa_mem, 0, VESA_MEM);
+    memset(vesa_mem, 0, vesa_bytes_total);
   map_linear(1);
   memset(seq, 0, sizeof(seq));
   memset(gc, 0, sizeof(gc));
@@ -537,7 +581,8 @@ int vesa_enter(uint16_t number, int keep)
     ports(1);
   active = 1;
   last_ms = 0;
-  kprintf("vga: VESA mode %xh for session %d (%ux%u, 256 colours)\n", (unsigned)number, owner, W, H);
+  kprintf("vga: VESA mode %xh for session %d (%ux%u, %u bits a pixel)\n", (unsigned)number, owner, W, H,
+          (unsigned)m->bpp);
   return 1;
 }
 
@@ -548,7 +593,7 @@ int vesa_bank(int set, uint16_t *bank)
     return 0;
   if (!set)
     *bank = (uint16_t)vesa_bank_no;
-  else if (*bank >= VESA_MEM / 0x10000)
+  else if (*bank >= vesa_bytes_total / 0x10000)
     return 0;
   else if (*bank != vesa_bank_no)
   {
@@ -561,7 +606,8 @@ int vesa_bank(int set, uint16_t *bank)
 /* the last line of the picture has to end inside video memory */
 static int vesa_fits(uint32_t line, uint32_t first)
 {
-  return line >= W && line <= 4096 && first < VESA_MEM && first + (H - 1) * line + W <= VESA_MEM;
+  return line >= W * vesa_px && line <= 16384 && first < vesa_bytes_total &&
+         first + (H - 1) * line + W * vesa_px <= vesa_bytes_total;
 }
 
 /* the length of a line in bytes (a virtual screen wider than the picture):
@@ -572,8 +618,8 @@ int vesa_pitch(int set, uint32_t *bytes, uint32_t *lines)
     return 0;
   if (set)
   {
-    if (*bytes < W)
-      *bytes = W;
+    if (*bytes < W * vesa_px)
+      *bytes = W * vesa_px;
     if (!vesa_fits(*bytes, 0))
       return 0;
     vesa_line = stride = *bytes;
@@ -581,7 +627,7 @@ int vesa_pitch(int set, uint32_t *bytes, uint32_t *lines)
     vesa_redraw = 1;
   }
   *bytes = vesa_line;
-  *lines = VESA_MEM / vesa_line;
+  *lines = vesa_bytes_total / vesa_line;
   return 1;
 }
 
@@ -592,14 +638,14 @@ int vesa_start(int set, uint16_t *x, uint16_t *y)
     return 0;
   if (set)
   {
-    uint32_t first = (uint32_t)*y * vesa_line + *x;
+    uint32_t first = (uint32_t)*y * vesa_line + *x * vesa_px;
     if (!vesa_fits(vesa_line, first))
       return 0;
     vesa_first_byte = first;
   }
   else
   {
-    *x = (uint16_t)(vesa_first_byte % vesa_line);
+    *x = (uint16_t)(vesa_first_byte % vesa_line / vesa_px);
     *y = (uint16_t)(vesa_first_byte / vesa_line);
   }
   return 1;
@@ -629,13 +675,36 @@ void vesa_palette(int set, uint32_t first, uint32_t count, uint8_t *table)
     }
 }
 
+/* a pixel of two or three bytes as one of the framebuffer */
+static inline uint32_t deep_pixel(const uint8_t *s, unsigned bpp)
+{
+  uint32_t v = (uint32_t)(s[0] | s[1] << 8), r, g, b;
+
+  if (bpp == 15)
+  {
+    r = (v >> 10) & 31; g = (v >> 5) & 31; b = v & 31;
+    r = r << 3 | r >> 2; g = g << 3 | g >> 2; b = b << 3 | b >> 2;
+  }
+  else if (bpp == 16)
+  {
+    r = v >> 11; g = (v >> 5) & 63; b = v & 31;
+    r = r << 3 | r >> 2; g = g << 2 | g >> 4; b = b << 3 | b >> 2;
+  }
+  else
+  {
+    b = s[0]; g = s[1]; r = s[2];
+  }
+  return boot.fb_format == FB_RGBX ? r | g << 8 | b << 16 : b | g << 8 | r << 16;
+}
+
 /* the picture of a VESA mode: the lines that are not on the framebuffer
    as they are in video memory */
 static void vesa_draw(void)
 {
   uint32_t *fb = (uint32_t *)FB_VIRT, pitch = boot.fb_pitch, xs, x0, y0, x, y, k;
-  uint32_t w = W, h = H;
-  int all = pal_dirty || vesa_redraw;
+  uint32_t w = W, h = H, px = vesa_px, bytes = W * vesa_px;
+  unsigned bpp = vesa->bpp;
+  int all = (pal_dirty && px == 1) || vesa_redraw;
 
   xs = boot.fb_width / w < boot.fb_height / h ? boot.fb_width / w : boot.fb_height / h;
   if (!xs)
@@ -655,19 +724,19 @@ static void vesa_draw(void)
   for (y = 0; y < h; y++)
   {
     const uint8_t *src = vesa_mem + vesa_first_byte + y * vesa_line;
-    uint8_t *was = vesa_shown + y * w;
+    uint8_t *was = vesa_shown + y * bytes;
     uint32_t *row = fb + (y0 + y * xs) * pitch + x0, *p = row;
 
-    if (!all && !memcmp(src, was, w))
+    if (!all && !memcmp(src, was, bytes))
       continue;
-    memcpy(was, src, w);
-    if (xs == 1)
+    memcpy(was, src, bytes);
+    if (xs == 1 && px == 1)
       for (x = 0; x < w; x++)
         *p++ = pal[src[x]];
     else
       for (x = 0; x < w; x++)
       {
-        uint32_t c = pal[src[x]];
+        uint32_t c = px == 1 ? pal[src[x]] : deep_pixel(src + x * px, bpp);
         for (k = 0; k < xs; k++)
           *p++ = c;
       }
@@ -954,7 +1023,7 @@ static uint8_t glyph_row(uint8_t ch, uint32_t r)
 
 static void put_pixel(uint32_t x, uint32_t y, uint8_t c)
 {
-  if (x >= W || y >= H)
+  if (x >= W || y >= H || vesa_px > 1)
     return;
   if (ega)
   {
@@ -974,7 +1043,7 @@ static void put_pixel(uint32_t x, uint32_t y, uint8_t c)
 
 static uint8_t get_pixel(uint32_t x, uint32_t y)
 {
-  if (x >= W || y >= H)
+  if (x >= W || y >= H || vesa_px > 1)
     return 0;
   if (ega)
   {
@@ -992,7 +1061,7 @@ static void draw_char(uint32_t col, uint32_t row, uint8_t ch, uint8_t colour)
 {
   uint32_t r, x, ch_h = char_h();
 
-  if (col >= W / 8 || row >= H / ch_h || (planar && !ega))
+  if (col >= W / 8 || row >= H / ch_h || (planar && !ega) || vesa_px > 1)
     return;
   for (r = 0; r < ch_h; r++)
   {
@@ -1022,7 +1091,7 @@ static void scroll_text(uint32_t r0, uint32_t c0, uint32_t r1, uint32_t c1, uint
   uint32_t ch_h = char_h(), rows = H / ch_h, cols = W / 8, y0, y1, dy, y, i, width, unit = ega ? 1 : 8;
   int p;
 
-  if (planar && !ega)
+  if ((planar && !ega) || vesa_px > 1)
     return;
   if (r1 >= rows)
     r1 = rows - 1;
