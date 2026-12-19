@@ -303,6 +303,8 @@ void nic_register(struct nic *n);
 void nic_init(void);
 void nic_api(struct frame *f);
 void nic_debug(void);
+int nic_session_on(int s);
+int nic_session_busy(int s);
 void ipxenic_init(void);
 
 /* dma.c */

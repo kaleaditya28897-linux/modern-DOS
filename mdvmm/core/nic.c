@@ -52,6 +52,7 @@ struct nq {
   uint32_t last_poll;
   int polled;
   uint32_t got, dropped, sent;          /* frames: queued for it, lost at a full queue, sent by it */
+  uint32_t last_frame;                  /* when one came for it or it sent one */
 };
 struct flow {
   uint8_t used, proto, ses;
@@ -68,6 +69,20 @@ static uint32_t unclaimed;              /* frames received that no session took 
 static int net_on(int s)
 {
   return nq[s].polled && vm_ticks() - nq[s].last_poll < POLL_AGE;
+}
+
+/* for the sessions' scheduler (vm.c): a session whose program is on the
+   network has to come round to ask the card, which nobody else does for
+   it; and one that has just sent or got a frame is in a conversation, and
+   the card is asked again at once instead of at the next timer tick */
+int nic_session_on(int s)
+{
+  return net_on(s);
+}
+
+int nic_session_busy(int s)
+{
+  return net_on(s) && (nq[s].count || vm_ticks() - nq[s].last_frame < 9);
 }
 
 static int sessions_on(void)
@@ -194,6 +209,7 @@ static void enqueue(int s, const uint8_t *fr, int len)
     return;                             /* full: dropped, as on a busy card */
   }
   q->got++;
+  q->last_frame = vm_ticks();
   at = (q->head + q->count++) % NQ;
   q->len[at] = (uint16_t)len;
   memcpy(q->data[at], fr, (uint32_t)len);
@@ -325,6 +341,7 @@ void nic_api(struct frame *f)
     {
       int bad = outbound(vm_current(), buf, len) ? n->send(n, buf, len) : 0;
       nq[vm_current()].sent++;
+      nq[vm_current()].last_frame = vm_ticks();
       if (bad)
         send_failed++;
       set_cf(f, bad);

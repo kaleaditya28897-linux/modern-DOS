@@ -20,6 +20,7 @@
 
 #define MAX_RANGES    8
 #define SLICE_TICKS   2                 /* ~110 ms per time slice */
+#define NAP_TICKS     3                 /* a session with nothing to do: left alone that long */
 #define KQ_SIZE       128
 #define VRAM          0xB8000u
 #define INST_BASE     0xEE000000u       /* instance data copies, 1MB each */
@@ -44,6 +45,8 @@ struct session {
   uint32_t inbios_since;
   int kbd_busy;                         /* its keyboard interrupt handler runs */
   uint32_t kbd_since;
+  int lazy;                             /* it gave the CPU up as soon as it had it */
+  uint32_t ran_at;                      /* when it was switched out */
   int job;                              /* JOB_* */
   uint16_t job_flags, job_code;
   char cmd[128];
@@ -367,6 +370,25 @@ void vm_debug(void)
               (s->f.eflags & EFL_VM) ? (uint16_t)s->f.esp : 0, s->vif, s->job, s->inbios, s->kbd_busy,
               s->tick_busy, s->owed, s->crit,
               (unsigned)((*(const uint16_t *)(b + 0x1c) - *(const uint16_t *)(b + 0x1a)) & 0x1f) / 2);
+    if (n != cur && (s->f.eflags & EFL_VM))
+    {
+      /* the top of its stack: who called what it is in */
+      uint32_t at = ((uint32_t)(uint16_t)s->f.ss << 4) + (uint16_t)s->f.esp, pg = at >> 12;
+      if (pg < 160 && (at & 4095) <= 4096 - 24)
+      {
+        const uint16_t *w = (const uint16_t *)((const uint8_t *)kmap(2, s->pages[pg] ? s->pages[pg] : pg << 12) +
+                                               (at & 4095));
+        uint32_t ip = ((uint32_t)(uint16_t)s->f.cs << 4) + (uint16_t)s->f.eip;
+        if (ip >= 0xa0000)
+        {
+          const uint8_t *c = (const uint8_t *)ip;
+          kprintf("vm:   code %02x %02x %02x %02x %02x %02x %02x %02x, ax %04x bx %04x cx %04x dx %04x\n", c[0], c[1], c[2],
+                  c[3], c[4], c[5], c[6], c[7], (uint16_t)s->f.eax, (uint16_t)s->f.ebx, (uint16_t)s->f.ecx, (uint16_t)s->f.edx);
+        }
+        kprintf("vm:   stack %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x\n", w[0], w[1], w[2],
+                w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11]);
+      }
+    }
     if (n != cur && n != focus && s->vram[0])
     {
       /* the last lines of its text screen (to the cursor) */
@@ -465,14 +487,27 @@ int vm_key_wait(const struct frame *f)
          *(const uint16_t *)(b + 0x1a) == *(const uint16_t *)(b + 0x1c);
 }
 
+/* The session to run after this one: the next in the round. A session
+   that had nothing to do when it last ran - it gave the CPU up at once - is
+   passed over for NAP_TICKS, unless something has come for it since: a
+   key, a job, or it is on the network (it has to ask the card); the one
+   on the display is never passed over (the mouse is its own to ask). A DOS
+   prompt that waits and a job slot without a job would otherwise be
+   visited in every round, and on DOS boots every visit copies the two
+   sessions' memory. With nobody else due: the running one. */
 static int next_session(void)
 {
   int i, n;
 
-  for (i = 1; i <= MAX_SESSIONS; i++)
+  for (i = 1; i < MAX_SESSIONS; i++)
   {
+    struct session *s;
     n = (cur + i) % MAX_SESSIONS;
-    if (ses[n].used)
+    s = &ses[n];
+    if (!s->used)
+      continue;
+    if (!s->lazy || tnow() - s->ran_at >= NAP_TICKS || s->kq_head != s->kq_tail ||
+        s->job == JOB_ASSIGNED || nic_session_on(n) || n == focus)
       return n;
   }
   return cur;
@@ -625,6 +660,7 @@ static void __attribute__((noreturn)) switch_to(struct frame *f, int n, int save
     a->vflags = vm1.vflags;
     a->crit = crit;
     a->tick_mark = tnow();
+    a->ran_at = a->tick_mark;
     inst_copy(a, 1);
   }
   if (vm_trace)
@@ -689,6 +725,7 @@ void vm_tick(struct frame *f)
   {
     want = next_session();
     idle_streak = 0;                    /* this one had work for all of its time slice */
+    ses[cur].lazy = 0;
   }
   if (want >= 0 && want != cur && ses[want].used && switchable(f, 1))
   {
@@ -711,18 +748,26 @@ void vm_yield(struct frame *f)
      out, nobody has work: the CPU rests until the next interrupt before
      the next round (on DOS boots every switch copies the sessions' memory,
      and the machine did little else). */
-  if (++idle_streak >= (uint32_t)nsessions && !vm_hold && (f->eflags & EFL_VM) && vm1.vif && !vm1.pending &&
-      !vm_key_pending() && want < 0)
+  int next = next_session();
+
+  ses[cur].lazy = tnow() == slice_start;
+  if ((next == cur || ++idle_streak >= (uint32_t)nsessions) && want < 0)
   {
-    uint16_t at = (uint16_t)f->eip, cs = (uint16_t)f->cs;
     idle_streak = 0;
-    __asm__ volatile("sti; hlt; cli" ::: "memory");
-    v86_deliver(f);                     /* what woke the CPU */
-    if ((uint16_t)f->eip != at || (uint16_t)f->cs != cs)
-      return;                           /* its handler runs first */
+    /* (not in the middle of a conversation on the network: the card has
+       no interrupt, the next frame is seen when the program asks again) */
+    if (!vm_hold && (f->eflags & EFL_VM) && vm1.vif && !vm1.pending && !vm_key_pending() &&
+        !nic_session_busy(cur))
+    {
+      uint16_t at = (uint16_t)f->eip, cs = (uint16_t)f->cs;
+      __asm__ volatile("sti; hlt; cli" ::: "memory");
+      v86_deliver(f);                   /* what woke the CPU */
+      if ((uint16_t)f->eip != at || (uint16_t)f->cs != cs)
+        return;                         /* its handler runs first */
+    }
   }
-  if (want < 0)
-    want = next_session();
+  if (want < 0 && next != cur)
+    want = next;
   vm_poll(f);
 }
 

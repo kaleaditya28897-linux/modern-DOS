@@ -1,12 +1,17 @@
 /* MDVMM core - minimal C library and logging (QEMU/Bochs debug port E9h) */
 #include "core.h"
 
+/* four bytes at a time: on DOS boots a session switch copies the sessions'
+   memory, more than a megabyte */
 void *memcpy(void *d, const void *s, size_t n)
 {
-  uint8_t *dp = d;
-  const uint8_t *sp = s;
-  while (n--)
-    *dp++ = *sp++;
+  void *dp = d;
+  const void *sp = s;
+  size_t words = n >> 2;
+
+  __asm__ volatile("cld; rep movsl" : "+D"(dp), "+S"(sp), "+c"(words) : : "memory", "cc");
+  n &= 3;
+  __asm__ volatile("rep movsb" : "+D"(dp), "+S"(sp), "+c"(n) : : "memory", "cc");
   return d;
 }
 

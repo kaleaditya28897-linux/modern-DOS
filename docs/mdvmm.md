@@ -39,7 +39,9 @@ MDVMM takes a 32 MB pool from XMS (less if less is free), moves itself there
 and keeps under 1 KB of conventional memory. DPMI programs allocate from the
 pool. It cannot be unloaded; reboot
 to leave it. It refuses to start when the CPU is already in protected or V86
-mode (EMM386, JemmEx, another MDVMM).
+mode (EMM386, JemmEx, another MDVMM), and on a processor before the Pentium
+(it is built for one and reads the time stamp counter): DOS goes on
+without it then.
 
 ## Design
 
@@ -186,7 +188,14 @@ COMSPEC; session 0 is the original DOS.
   character I/O (01h-0Ch) run inside an INT 2Ah critical section, and the
   monitor never switches sessions inside one.
 - Scheduling: round robin, 2 timer ticks per slice; a session that idles
-  (INT 28h, INT 2Fh AX=1680h, HLT) yields at once. Missed timer ticks are
+  (INT 28h, INT 2Fh AX=1680h, HLT) yields at once. A session that yielded
+  as soon as it got the CPU is passed over for three ticks, unless
+  something came for it (a key, a job) or it is the one on the display
+  or on the network: a prompt that waits and a job slot without a job
+  cost nothing, which counts on DOS boots, where every switch copies the
+  two sessions' memory. With nobody else due the CPU rests until the next
+  interrupt - not in the middle of a conversation on the network (the
+  card is polled). Missed timer ticks are
   added to the BIOS tick count when a session runs again.
 - Hardware interrupts go to the running session, except the keyboard:
   the monitor takes every scancode from the controller (hotkeys are its
