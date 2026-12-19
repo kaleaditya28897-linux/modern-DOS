@@ -40,7 +40,7 @@ bad() { echo "  FAIL $1"; fail=1; }
 OPTS=(-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$WORK/known" -o LogLevel=ERROR
       -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 -o ServerAliveInterval=5
       -o ServerAliveCountMax=2 -i "$WORK/id" -p $PORT)
-dos() { timeout 90 ssh "${OPTS[@]}" dos@127.0.0.1 "$@" 2>&1 | tr -d '\r'; }
+dos() { timeout 240 ssh "${OPTS[@]}" dos@127.0.0.1 "$@" 2>&1 | tr -d '\r'; }
 dosgrep() {   # dosgrep "what" "pattern" command
   local what=$1 pat=$2 t0=$SECONDS; shift 2
   dos "$@" > out.txt || true

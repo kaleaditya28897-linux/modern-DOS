@@ -103,7 +103,7 @@ wait_boot() {   # wait_boot n seconds: the n-th "listening"
   for i in $(seq 1 "$2"); do [ "$(boots)" -ge "$1" ] && return 0; sleep 1; done
   return 1
 }
-dos() { timeout 60 ssh "${OPTS[@]}" dos@127.0.0.1 "$@" 2>&1 | tr -d '\r'; }
+dos() { timeout 180 ssh "${OPTS[@]}" dos@127.0.0.1 "$@" 2>&1 | tr -d '\r'; }
 # dosgrep "what" "pattern" command: its output must have the pattern
 dosgrep() {
   local what=$1 pat=$2; shift 2

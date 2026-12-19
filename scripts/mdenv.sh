@@ -11,7 +11,14 @@ md_image() {
   fi
 }
 
+# MD_KVM=1: QEMU runs the machines on the host's processor (tests/kvm). The
+# container gets /dev/kvm and the user's groups (podman with crun).
 md_run() {
   md_image
-  $ENGINE run --rm --userns=keep-id -v "$ROOT":/src:Z -w /src "$IMAGE" "$@"
+  if [ -n "${MD_KVM:-}" ]; then
+    $ENGINE --runtime crun run --rm --userns=keep-id --device /dev/kvm --group-add keep-groups \
+      -e ACCEL= -v "$ROOT":/src:Z -w /src "$IMAGE" sh -c 'PATH=/src/tests/kvm:$PATH; export PATH; exec "$@"' kvm "$@"
+  else
+    $ENGINE run --rm --userns=keep-id -v "$ROOT":/src:Z -w /src "$IMAGE" "$@"
+  fi
 }

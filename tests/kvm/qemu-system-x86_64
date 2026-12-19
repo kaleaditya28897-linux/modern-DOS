@@ -1,0 +1,6 @@
+#!/bin/sh
+# In front of QEMU in the PATH when the tests run with MD_KVM=1
+# (scripts/mdenv.sh): every machine of every test runs on the host's
+# processor. An emulator is lenient where a processor is not - the upper
+# half of a pushed segment register, timing - and bare metal is a processor.
+exec "/usr/bin/$(basename "$0")" -accel kvm "$@"

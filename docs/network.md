@@ -135,5 +135,25 @@ would leave the install root are skipped. A repository is made with
 from a directory per package (`<name>/PKGINFO` with `version=` and
 `description=`, the files under `<name>/root/`).
 
-Tests: `tests/net`, `tests/ssh`, `tests/usb`, `tests/install`, `tests/pkg`
-(all in `scripts/mdtest.sh`).
+Tests: `tests/net`, `tests/ssh`, `tests/usb`, `tests/install`, `tests/pkg`,
+`tests/bios`, `tests/matrix` (all in `scripts/mdtest.sh`). `tests/matrix/run.sh`
+boots a personal release on machines of many kinds - firmware, chipset,
+processor (a Pentium, a 486 that is turned away), 32 MB to 6 GB of
+memory, the system on a stick on xHCI, EHCI or UHCI, on a CD, an IDE or
+a SATA disk, five network cards, several displays - and uses each over
+SSH. `tests/matrix/stress.sh` runs commands and file transfers on the
+BIOS edition's SSH server, round after round without a pause; a round
+that does not answer ends it with the machine's state.
+
+`MD_KVM=1 scripts/mdtest.sh` runs every machine of every test on the
+host's processor (KVM; podman with crun, the user in the `kvm` group)
+in place of QEMU's emulation of one. Do both before a machine of metal:
+the emulator writes zeroes where a processor leaves what was there (the
+upper half of a segment register pushed as 32 bits), and its time is
+not a machine's (the monitor's clock was once set by timer interrupts
+that a virtual machine hands in late and all at once).
+
+Started from a CD (the BIOS edition, read-only) the SSH server runs, but
+commands over SSH are refused - their output is a file - while files can
+be read with sftp. The server answers DOS's critical errors itself
+("Fail"): nobody sits at "Abort, Retry, Fail?".
