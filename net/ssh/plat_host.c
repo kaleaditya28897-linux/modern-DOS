@@ -25,6 +25,10 @@ static struct { pid_t pid; int state, code; } jobs[MAX_JOBS + 1];
 const char *plat_prog = "sshd";
 static char root[512];
 
+void plat_unattended(void)
+{
+}
+
 int plat_init(void)
 {
   const char *r = getenv("SSHD_ROOT");

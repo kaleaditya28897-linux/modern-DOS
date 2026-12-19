@@ -7,6 +7,7 @@
 
 extern const char *plat_prog;           /* name for the log lines */
 int plat_init(void);                    /* network up; 0 on failure */
+void plat_unattended(void);             /* no "Abort, Retry, Fail?": critical errors fail */
 void plat_log(const char *fmt, ...);    /* screen + monitor log */
 uint32_t plat_ms(void);                 /* milliseconds, wraps */
 void plat_idle(void);                   /* nothing to do: let others run */

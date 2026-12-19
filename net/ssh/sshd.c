@@ -569,7 +569,19 @@ static void chan_request(struct conn *c, struct buf *p)
 #else
       snprintf(line, sizeof(line), "%s > %s", cmd, ch->outfile);   /* sh: "3>" is fd 3 */
 #endif
-      if (strlen(line) < 118 && start_job(c, ch, line))
+      /* a place that cannot be written (started from a CD): no command,
+         instead of one whose output is lost */
+      {
+        FILE *probe = fopen(ch->outfile, "wb");
+        if (probe)
+          fclose(probe);
+        else
+        {
+          plat_log("%s: exec: cannot write %s (TEMP)\n", c->peer, ch->outfile);
+          line[0] = 0;
+        }
+      }
+      if (line[0] && strlen(line) < 118 && start_job(c, ch, line))
       {
         ch->type = CH_EXEC;
         plat_log("%s: exec \"%s\" in session %d\n", c->peer, cmd, ch->slot);
@@ -977,6 +989,7 @@ int main(int argc, char **argv)
   }
 
   plat_log("modernDOS SSH server\n");
+  plat_unattended();
   rng_init(seed);
   if (!plat_init() || !load_hostkey())
     return 1;

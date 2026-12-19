@@ -37,6 +37,26 @@ static int mdvmm(__dpmi_regs *r, int al)
   return !(r->x.flags & 1);
 }
 
+void plat_unattended(void)
+{
+  /* A server nobody sits at must not stop at "Abort, Retry, Fail?" (a
+     disk that cannot be written, a drive that is not ready): its critical
+     error handler answers Fail. Three bytes in DOS memory: MOV AL,3; IRET.
+     DOS puts the vector back when the program ends. */
+  {
+    int sel, seg = __dpmi_allocate_dos_memory(1, &sel);
+    if (seg != -1)
+    {
+      static const unsigned char fail[3] = { 0xb0, 0x03, 0xcf };
+      __dpmi_raddr v;
+      dosmemput(fail, 3, seg * 16);
+      v.segment = (unsigned short)seg;
+      v.offset16 = 0;
+      __dpmi_set_real_mode_interrupt_vector(0x24, &v);
+    }
+  }
+}
+
 int plat_init(void)
 {
   __dpmi_regs r;
