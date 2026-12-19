@@ -95,9 +95,31 @@ void ipxenic_init(void)
 {
   int n, i;
 
-  /* the clock: time stamp counter ticks in two timer ticks (109.85 ms) */
+  /* The clock: time stamp counter ticks in 50 ms, which the 8254's
+     channel 2 (the speaker's, its gate and output at port 61h) counts
+     down once. Not timer interrupts: with interrupts off one that was due
+     long ago waits in the interrupt controller, and a virtual machine
+     hands in the ticks it missed in a row - the clock then ran many times
+     too fast, and with it every session's. */
   tsc_start = rdtsc();
-  if (pit_wait(2))
+  {
+    uint8_t p61 = inb(0x61);
+    uint64_t t0, d;
+    uint32_t spin;
+
+    outb(0x61, (uint8_t)((p61 & ~0x02) | 0x01));        /* gate on, speaker off */
+    outb(0x43, 0xb0);                   /* channel 2, mode 0: output high at the end */
+    outb(0x42, 59659 & 0xff);           /* 50 ms of 1193182 Hz */
+    outb(0x42, 59659 >> 8);
+    t0 = rdtsc();
+    for (spin = 0; spin < 4000000 && !(inb(0x61) & 0x20); spin++)
+      ;
+    d = rdtsc() - t0;
+    outb(0x61, p61);
+    if (spin > 50 && spin < 4000000 && !(d >> 32))
+      tsc_per_ms = (uint32_t)d / 50;
+  }
+  if (!tsc_per_ms && pit_wait(1) && pit_wait(2))        /* else: two timer ticks, 109.85 ms */
   {
     uint64_t d = rdtsc() - tsc_start;
     uint32_t q, r;
@@ -106,6 +128,7 @@ void ipxenic_init(void)
     (void)r;
     tsc_per_ms = q;
   }
+  kprintf("clock: %u time stamp counter ticks a millisecond\n", tsc_per_ms);
   if (!tsc_per_ms)
     kprintf("ipxe: no clock (the 8254 does not tick): driver timeouts will not work\n");
   tsc_start = rdtsc();
