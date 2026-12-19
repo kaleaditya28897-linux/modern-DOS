@@ -129,7 +129,13 @@ int int86x(int ivec, union REGS *in, union REGS *out, struct SREGS *s)
 
 int int86(int ivec, union REGS *in, union REGS *out)
 {
-  struct SREGS sr = {0,};
+  /* the caller's segments: the functions of DOS take pointers with DS
+     (a block's address for INT 21h AX=440Dh), and a DS of 0 sends them to
+     the interrupt table */
+  struct SREGS sr;
+  unsigned short seg;
+  asm("mov %%ds, %0" : "=r"(seg));
+  sr.ds = sr.es = seg;
   return int86x(ivec, in, out, &sr);
 }
 
