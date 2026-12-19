@@ -523,8 +523,8 @@ static void int10(struct frame *f)
         int height = lines == 200 ? 8 : lines == 350 ? 14 : 16;
         graphics(1);
         BDA8(0x49) = (uint8_t)mode;
-        BDA16(0x4a) = mode == 0x0d || mode == 0x13 ? 40 : 80;
-        BDA16(0x4c) = mode == 0x13 || mode == 0x0d ? 0x2000 : mode == 0x0e ? 0x4000 : 0xa000;
+        BDA16(0x4a) = mode == 0x0d || mode == 0x13 || mode <= 0x05 ? 40 : 80;
+        BDA16(0x4c) = mode == 0x13 || mode == 0x0d ? 0x2000 : mode == 0x0e || mode <= 0x06 ? 0x4000 : 0xa000;
         BDA16(0x4e) = 0;
         BDA8(0x62) = 0;
         BDA8(0x84) = (uint8_t)(lines / height - 1);

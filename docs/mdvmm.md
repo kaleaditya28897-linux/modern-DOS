@@ -151,11 +151,11 @@ programs started by a real mode driver). What they needed from the host:
 - Real mode vectors a program leaves pointing into its own memory when it
   ends are put back to what they were before the program set them.
 
-The same runs draw: mode 13h, the 16 colour modes, the VESA mode 101h
+The same runs draw: mode 13h, the 16 colour modes, the CGA modes 04h-06h, the VESA mode 101h
 (640x480 in 256 colours) and, with less ado, eight more VESA modes of
 8, 15, 16 and 24 bits a pixel up to 1024x768, from real mode and from
 DOS/4GW
-(`vga.c`, `ega.c`, `vesa.c`). The VESA program fills the screen through
+(`vga.c`, `ega.c`, `cga.c`, `vesa.c`). The VESA program fills the screen through
 the window at A000h, bank by bank, or through video memory mapped in one
 piece, and reads it back the other way; on the BIOS edition the card is
 QEMU's with its own video BIOS, on UEFI boots the monitor. A screenshot
@@ -345,12 +345,13 @@ BIOS does, and loads the kernel.
   colours), the VESA modes of 256 and more colours up to 1024x768, mode 13h's unchained relatives ("mode X": four planes, page
   flipping, 320x240, 360 pixels wide) and the 16 colour modes 0Dh, 0Eh, 10h and 12h (up to
   640x480; palette registers of the attribute controller, BIOS pixels and
-  text in the graphics modes) - `core/vga.c`: the monitor is the display
+  text in the graphics modes), the CGA modes 04h, 05h and 06h (320x200 in
+  four colours, 640x200 in two, at B8000h; colours through INT 10h AH=0Bh
+  as on a VGA, and through the CGA's colour select register 3D9h) - `core/vga.c`: the monitor is the display
   card, the picture is drawn enlarged on the framebuffer; a DPMI client's
   access to the card's ports is caught with I/O breakpoints; in the planar
   modes A0000h is unmapped and `core/vgaemu.c` runs the instructions that
-  touch it. Not: split screen, pixel panning, blinking, the CGA modes
-  04h-06h, the monochrome modes, VESA modes of 16 colours and text, the
+  touch it. Not: split screen, pixel panning, blinking, the monochrome modes, VESA modes of 16 colours and text, the
   VGA's fonts in memory (text in
   graphics modes uses the monitor's 8x16 font, cut to 14 and 8 lines);
   the framebuffer must be below 4 GB

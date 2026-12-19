@@ -47,6 +47,8 @@ wcl -q -bt=dos -ml -fe=vga16.exe "$HERE/vga.c" > v16.log 2>&1 || { cat v16.log; 
 wcl386 -q -bt=dos -l=dos4g -fe=vga32.exe "$HERE/vga.c" > v32.log 2>&1 || { cat v32.log; exit 1; }
 wcl -q -bt=dos -ml -fe=ega16.exe "$HERE/ega.c" > e16.log 2>&1 || { cat e16.log; exit 1; }
 wcl386 -q -bt=dos -l=dos4g -fe=ega32.exe "$HERE/ega.c" > e32.log 2>&1 || { cat e32.log; exit 1; }
+wcl -q -bt=dos -ml -fe=cga16.exe "$HERE/cga.c" > c16.log 2>&1 || { cat c16.log; exit 1; }
+wcl386 -q -bt=dos -l=dos4g -fe=cga32.exe "$HERE/cga.c" > c32.log 2>&1 || { cat c32.log; exit 1; }
 wcl -q -bt=dos -ml -fe=vesa16.exe "$HERE/vesa.c" > s16.log 2>&1 || { cat s16.log; exit 1; }
 wcl386 -q -bt=dos -l=dos4g -fe=vesa32.exe "$HERE/vesa.c" > s32.log 2>&1 || { cat s32.log; exit 1; }
 ls -l hello16.exe h_*.exe vga*.exe | awk '{print "   " $5, $9}'
@@ -63,7 +65,7 @@ mcopy -i disk.img@@$PART $WATCOM/lib386/dos/clib3r.lib $WATCOM/lib386/dos/emu387
 mcopy -i disk.img@@$PART $WATCOM/lib386/math387r.lib ::/WATCOM/LIB386/
 mcopy -i disk.img@@$PART $WATCOM/binw/dos4gw.exe $WATCOM/binw/pmodew.exe $WATCOM/binw/dos32a.exe ::/T/
 mcopy -i disk.img@@$PART hello16.exe h_dos4g.exe h_pmodew.exe h_dos32a.exe h_causeway.exe hello.c poweroff.com \
-  vga16.exe vga32.exe ega16.exe ega32.exe vesa16.exe vesa32.exe ::/T/
+  vga16.exe vga32.exe ega16.exe ega32.exe cga16.exe cga32.exe vesa16.exe vesa32.exe ::/T/
 
 # AUTOEXEC.BAT: the edition's own, then the programs
 mtype -i disk.img@@$PART ::AUTOEXEC.BAT > autoexec.bat
@@ -81,6 +83,8 @@ printf '%s\r\n' 'SET WATCOM=C:\WATCOM' 'SET INCLUDE=C:\WATCOM\H' 'PATH C:\MDOS;C
   'ECHO === VGA 32 >>C:\OUT.TXT' 'VGA32.EXE >>C:\OUT.TXT' \
   'ECHO === EGA 16 >>C:\OUT.TXT' 'EGA16.EXE 12 10 0d 0e >>C:\OUT.TXT' \
   'ECHO === EGA 32 >>C:\OUT.TXT' 'EGA32.EXE 12 0d >>C:\OUT.TXT' \
+  'ECHO === CGA 16 >>C:\OUT.TXT' 'CGA16.EXE 4 5 6 >>C:\OUT.TXT' \
+  'ECHO === CGA 32 >>C:\OUT.TXT' 'CGA32.EXE 4 6 >>C:\OUT.TXT' \
   'ECHO === VESA 16 >>C:\OUT.TXT' 'VESA16.EXE >>C:\OUT.TXT' \
   'ECHO === VESA 32 >>C:\OUT.TXT' 'VESA32.EXE >>C:\OUT.TXT' \
   'ECHO === VESAM 16 >>C:\OUT.TXT' 'VESA16.EXE 100 103 105 111 112 >>C:\OUT.TXT' \
@@ -95,6 +99,7 @@ qemu-system-i386 -m 128 -display none -drive file=disk.img,format=raw,if=ide \
   -nic user,model=e1000 -debugcon file:debug.log -no-reboot -monitor unix:mon.sock,server,nowait </dev/null &
 QPID=$!
 python3 "$HERE/vgawatch.py" debug.log mon.sock "$WORK/vga" 16 32 12-16 10-16 0d-16 0e-16 12-32 0d-32 v16 v32 \
+  c04-16 c05-16 c06-16 c04-32 c06-32 \
   v100-16 v103-16 v105-16 v111-16 v112-16 v110-32 v114-32 v118-32 &
 for i in $(seq 1 ${COMPAT_TIME:-460}); do kill -0 $QPID 2>/dev/null || break; sleep 1; done
 if kill -0 $QPID 2>/dev/null; then    # still there: what is on its screen?
@@ -133,6 +138,13 @@ for shot in 12-16 10-16 0d-16 0e-16 12-32 0d-32; do
      python3 "$HERE/egacheck.py" vga$shot.ppm $mode; then
     echo "  ok   VGA mode ${mode}h (16 colours), $bits bit: planes, registers, BIOS pixels and text"
   else echo "  FAIL VGA mode ${mode}h (16 colours), $bits bit"; fail=1; fi
+done
+for shot in 04-16 05-16 06-16 04-32 06-32; do
+  mode=${shot%-*}; bits=${shot#*-}
+  if section "CGA $bits" | grep -qi "cga: $bits bit, mode ${mode}h.*: all ok" &&
+     python3 "$HERE/cgacheck.py" vgac$shot.ppm $mode; then
+    echo "  ok   CGA mode ${mode}h, $bits bit: memory, colours, BIOS pixels and text"
+  else echo "  FAIL CGA mode ${mode}h, $bits bit"; fail=1; fi
 done
 for bits in 16 32; do
   if section "VESA $bits" | grep -q "vesa: $bits bit, mode 101h, 640x480, colour 1 63/0/0, colour 2 by the V[A-Z]* BIOS: all ok" &&

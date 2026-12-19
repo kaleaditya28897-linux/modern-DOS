@@ -37,6 +37,8 @@ wcl -q -bt=dos -ml -fe=vesa16.exe "$HERE/vesa.c" > s16.log 2>&1 || { cat s16.log
 wcl386 -q -bt=dos -l=dos4g -fe=vesa32.exe "$HERE/vesa.c" > s32.log 2>&1 || { cat s32.log; exit 1; }
 wcl -q -bt=dos -ml -fe=ega16.exe "$HERE/ega.c" > e16.log 2>&1 || { cat e16.log; exit 1; }
 wcl386 -q -bt=dos -l=dos4g -fe=ega32.exe "$HERE/ega.c" > e32.log 2>&1 || { cat e32.log; exit 1; }
+wcl -q -bt=dos -ml -fe=cga16.exe "$HERE/cga.c" > c16.log 2>&1 || { cat c16.log; exit 1; }
+wcl386 -q -bt=dos -l=dos4g -fe=cga32.exe "$HERE/cga.c" > c32.log 2>&1 || { cat c32.log; exit 1; }
 
 printf 'DEVICE=A:\\HIMEMX.EXE\r\nDOS=HIGH\r\nSHELL=A:\\COMMAND.COM A:\\ /E:1024 /P\r\n' > fdconfig.sys
 printf '%s\r\n' '@ECHO OFF' 'SET WATCOM=A:\W' 'SET INCLUDE=A:\W\H' 'PATH A:\;A:\W\BINW' \
@@ -51,6 +53,8 @@ printf '%s\r\n' '@ECHO OFF' 'SET WATCOM=A:\W' 'SET INCLUDE=A:\W\H' 'PATH A:\;A:\
   'ECHO === VGA 32' 'VGA32.EXE' \
   'ECHO === EGA 16' 'EGA16.EXE 12 10 0d 0e' \
   'ECHO === EGA 32' 'EGA32.EXE 12 0d' \
+  'ECHO === CGA 16' 'CGA16.EXE 4 5 6' \
+  'ECHO === CGA 32' 'CGA32.EXE 4 6' \
   'ECHO === VESA 16' 'VESA16.EXE' \
   'ECHO === VESA 32' 'VESA32.EXE' \
   'ECHO === VESAM 16' 'VESA16.EXE 100 103 105 111 112' \
@@ -66,7 +70,7 @@ printf '%s\r\n' '@ECHO OFF' 'SET WATCOM=A:\W' 'SET INCLUDE=A:\W\H' 'PATH A:\;A:\
   -D_MBR_PART_TYPE=ptFAT12 -D_BPE=12 -D_SPC=8 -D_SPI=16380 \
   -D_SPF=6 -D_NUMROOT=224 -D_CHS_SECTORS=63 -D_CHS_HEADS=2 -D_UNIT=00h -o boot.img
 for f in /opt/fdos/bin/command.com /opt/fdos/bin/himemx.exe autoexec.bat poweroff.com \
-         hello16.exe h_dos4g.exe h_pmodew.exe h_dos32a.exe h_causew.exe hello.c vga16.exe vga32.exe ega16.exe ega32.exe vesa16.exe vesa32.exe \
+         hello16.exe h_dos4g.exe h_pmodew.exe h_dos32a.exe h_causew.exe hello.c vga16.exe vga32.exe ega16.exe ega32.exe cga16.exe cga32.exe vesa16.exe vesa32.exe \
          $WATCOM/binw/dos4gw.exe $WATCOM/binw/pmodew.exe $WATCOM/binw/dos32a.exe; do
   mcopy -i boot.img "$f" "::$(basename "$f" | tr a-z A-Z)"
 done
@@ -87,6 +91,7 @@ mcopy -i esp.img boot.img ::/MDOS/BOOT.IMG
 
 echo "== booting"
 python3 "$HERE/vgawatch.py" debug.log mon.sock "$WORK/vga" 16 32 12-16 10-16 0d-16 0e-16 12-32 0d-32 v16 v32 \
+  c04-16 c05-16 c06-16 c04-32 c06-32 \
   v100-16 v103-16 v105-16 v111-16 v112-16 v110-32 v114-32 v118-32 &
 WATCH=$!
 timeout --foreground 560 qemu-system-x86_64 -m 256 -bios "$OVMF" -display none \
@@ -116,6 +121,13 @@ for shot in 12-16 10-16 0d-16 0e-16 12-32 0d-32; do
      python3 "$HERE/egacheck.py" vga$shot.ppm $mode; then
     echo "  ok   UEFI: VGA mode ${mode}h (16 colours), $bits bit: planes, registers, BIOS pixels and text"
   else echo "  FAIL UEFI: VGA mode ${mode}h (16 colours), $bits bit"; fail=1; fi
+done
+for shot in 04-16 05-16 06-16 04-32 06-32; do
+  mode=${shot%-*}; bits=${shot#*-}
+  if section "CGA $bits" | grep -aqi "cga: $bits bit, mode ${mode}h.*select 13: all ok" &&
+     python3 "$HERE/cgacheck.py" vgac$shot.ppm $mode; then
+    echo "  ok   UEFI: CGA mode ${mode}h, $bits bit: memory, colours, BIOS pixels and text"
+  else echo "  FAIL UEFI: CGA mode ${mode}h, $bits bit"; fail=1; fi
 done
 for bits in 16 32; do
   if section "VESA $bits" | grep -aq "vesa: $bits bit, mode 101h, 640x480, colour 1 63/0/0, colour 2 by the VESA BIOS: all ok" &&
