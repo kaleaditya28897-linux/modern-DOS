@@ -152,6 +152,27 @@ isr_common:
         mov     ds, ax
         mov     es, ax
         cld
+; A segment register pushed as 32 bits: a processor writes the low half
+; and leaves what was on the stack in the upper one (an emulator may write
+; zeroes there). The C code compares these fields with selectors.
+        xor     eax, eax
+        mov     [esp + 2], ax           ; gs, fs, es, ds
+        mov     [esp + 6], ax
+        mov     [esp + 10], ax
+        mov     [esp + 14], ax
+        mov     [esp + 62], ax          ; cs
+        test    dword [esp + 64], EFL_VM
+        jnz     .v86
+        test    byte [esp + 60], 3
+        jz      .masked                 ; from the monitor itself: no more
+        mov     [esp + 74], ax          ; ss
+        jmp     .masked
+.v86:   mov     [esp + 74], ax          ; ss, es, ds, fs, gs
+        mov     [esp + 78], ax
+        mov     [esp + 82], ax
+        mov     [esp + 86], ax
+        mov     [esp + 90], ax
+.masked:
         push    esp
         call    trap_dispatch
         add     esp, 4
@@ -202,6 +223,8 @@ trap_return:
         popad
         add     esp, 8                  ; vector, error code
         iretd
+global trap_return_end
+trap_return_end:
 
 section .rodata
 global isr_table

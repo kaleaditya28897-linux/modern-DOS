@@ -53,6 +53,29 @@ void trap_dispatch(struct frame *f)
     dpmi_trap(f);
     return;
   }
+  if (f->vector >= 11 && f->vector <= 13)
+  {
+    /* The monitor on its way back to a client (trap_return, entry.asm),
+       at the POP of a segment register: the selector the client had there
+       cannot be loaded any more - it freed or changed the descriptor while
+       the register still held it, which a processor allows (it keeps what
+       it loaded). The register gets the null selector; using it is the
+       client's own fault then. Above this trap's frame (ring 0 to ring 0:
+       no ESP, SS) is what is left of the client's. */
+    const uint8_t *op = (const uint8_t *)f->eip;
+    extern const uint8_t trap_return[], trap_return_end[];
+    if (op >= trap_return && op < trap_return_end && (op[0] == 0x1f || op[0] == 0x07 || op[0] == 0x0f))
+    {
+      uint32_t *left = (uint32_t *)((uint8_t *)f + __builtin_offsetof(struct frame, esp));
+      static int said;
+      if (said++ < 8)
+        kprintf("dpmi: a client's %s was %04x, a selector that cannot be loaded (error %04x): null now\n",
+                op[0] == 0x1f ? "DS" : op[0] == 0x07 ? "ES" : op[1] == 0xa1 ? "FS" : "GS",
+                left[0] & 0xffff, f->err);
+      left[0] = 0;
+      return;
+    }
+  }
   panic_frame(f, "exception in monitor");
 }
 
