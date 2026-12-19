@@ -213,11 +213,14 @@ ECHO.
 :START
 CTMOUSE.EXE >NUL
 MDVMM.COM
+REM without the monitor (a processor before the Pentium, no memory): plain DOS
+IF ERRORLEVEL 1 GOTO END
 REM the packet driver, then DOS sessions for remote shells (this order:
 REM every session gets the network)
 PKTDRV.COM >NUL
 SSHSLOT.COM 2 >NUL
 IF EXIST C:\\MDOS\\SSH\\AUTHKEYS.TXT CALL C:\\MDOS\\NET.BAT
+:END
 EOF
 cat > hd/install.bat <<EOF
 @ECHO OFF
@@ -260,10 +263,14 @@ IF NOT EXIST D:\\NUL GOTO NODRIVE
 ECHO Installing on drive D: ...
 SYS C: D:
 IF ERRORLEVEL 1 GOTO FAILED
+REM what SYS copies last is there only if it came to its end
+IF NOT EXIST D:\\COMMAND.COM GOTO FAILED
 XCOPY C:\\MDOS D:\\MDOS /E /I /Y /H /Q
 IF ERRORLEVEL 1 GOTO FAILED
+IF NOT EXIST D:\\MDOS\\MDVMM.COM GOTO FAILED
 COPY /Y C:\\FDCONFIG.SYS D:\\ >NUL
 COPY /Y C:\\AUTOEXEC.BAT D:\\ >NUL
+IF NOT EXIST D:\\AUTOEXEC.BAT GOTO FAILED
 FDISK 2 /ACTIVATE:1
 ECHO.
 ECHO modernDOS is installed. Take the stick out and restart (MDSYS REBOOT).

@@ -15,8 +15,11 @@ Rufus in "DD image" mode), or burn it to a CD.
 
   UEFI PCs:     boot the stick in UEFI mode. Secure Boot must be OFF
                 (BOOTX64.EFI is not signed). No CSM needed.
-  BIOS PCs:     boot from CD (El Torito floppy emulation). Booting the
-                USB stick needs UEFI.
+  BIOS PCs:     boot from CD (El Torito hard disk emulation), or write
+                the BIOS edition's disk image (-bios.img) to a stick.
+                Booting the ISO from a stick needs UEFI. The monitor
+                (sessions, 32-bit programs, network) needs a Pentium
+                or later; on older processors plain DOS starts.
 
 On UEFI, MDVMM starts first and provides the PC BIOS that DOS expects:
 text console on the firmware's framebuffer (GOP, or UGA on older Apple

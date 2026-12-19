@@ -21,7 +21,7 @@ mkdir -p "$W/overlay/config/local"
 grep -rhoE "config/local/[a-z_0-9]+\.h" "$SRC/config" "$SRC/include" | sort -u |
   while read -r f; do : > "$W/overlay/$f"; done
 
-CFLAGS="-m32 -march=i686 -Os -ffreestanding -fno-builtin -fno-pic -fno-pie
+CFLAGS="-m32 -march=i586 -mtune=generic -Os -ffreestanding -fno-builtin -fno-pic -fno-pie
   -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables
   -fno-strict-aliasing -fshort-wchar -fcommon -mgeneral-regs-only
   -mpreferred-stack-boundary=2 -w

@@ -463,7 +463,7 @@ err_new:    mov     dx, msg_new
 
 ; ----------------------------------------------------------------------
 
-; CF set if not at least a 386
+; CF set if not at least a Pentium (the checks before CPUID: is it a 386?)
 check_386:
         pushf                           ; preserve the caller's flags
         pushf
@@ -484,6 +484,27 @@ check_386:
         pop     ax
         test    ax, 7000h
         jz      .no                     ; 80286
+        ; the monitor is built for a Pentium and reads the time stamp
+        ; counter: CPUID must be there (the ID flag changes) and say so
+        pushfd
+        pop     eax
+        mov     ecx, eax
+        xor     eax, 200000h
+        push    eax
+        popfd
+        pushfd
+        pop     eax
+        push    ecx
+        popfd
+        xor     eax, ecx
+        test    eax, 200000h
+        jz      .no
+        push    ebx
+        mov     eax, 1
+        db      0fh, 0a2h               ; CPUID
+        pop     ebx
+        test    dl, 10h                 ; time stamp counter
+        jz      .no
         popf
         clc
         ret
@@ -523,7 +544,7 @@ msg_sessions db 'Monitor active (UEFI boot): setting up DOS sessions.', 13, 10, 
 msg_already db  'MDVMM is already active.', 13, 10, '$'
 msg_mouse   db  'Mouse driver (INT 33h) installed.', 13, 10, '$'
 msg_active  db  'MDVMM active: DOS is running in a virtual machine.', 13, 10, '$'
-msg_386     db  'MDVMM needs a 386 or later CPU.', 13, 10, '$'
+msg_386     db  'MDVMM needs a Pentium or later processor.', 13, 10, '$'
 msg_pm      db  'CPU already in protected/V86 mode (MDVMM, EMM386 or a', 13, 10
             db  'similar memory manager is loaded).', 13, 10, '$'
 msg_xms     db  'MDVMM needs an XMS driver (e.g. DEVICE=HIMEMX.EXE).', 13, 10, '$'

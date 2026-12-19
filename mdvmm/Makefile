@@ -9,7 +9,8 @@ NASM    = nasm
 CC64    = gcc
 LD64    = ld
 
-CFLAGS  = -m32 -std=gnu11 -O2 -Wall -Wextra -Werror \
+# for a Pentium: the BIOS edition is for old machines too (no CMOV)
+CFLAGS  = -m32 -march=i586 -mtune=generic -std=gnu11 -O2 -Wall -Wextra -Werror \
           -ffreestanding -fno-builtin -fno-pic -fno-pie -fno-stack-protector \
           -fno-delete-null-pointer-checks -fno-strict-aliasing -fno-asynchronous-unwind-tables \
           -mgeneral-regs-only --param=min-pagesize=0 -Iinclude -Icore
