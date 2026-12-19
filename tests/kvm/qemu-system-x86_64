@@ -3,4 +3,6 @@
 # (scripts/mdenv.sh): every machine of every test runs on the host's
 # processor. An emulator is lenient where a processor is not - the upper
 # half of a pushed segment register, timing - and bare metal is a processor.
-exec "/usr/bin/$(basename "$0")" -accel kvm "$@"
+# Timer ticks the guest was late for are dropped, as an 8254 drops them:
+# KVM's default hands them in afterwards, all in a row.
+exec "/usr/bin/$(basename "$0")" -accel kvm -global kvm-pit.lost_tick_policy=discard "$@"

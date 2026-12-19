@@ -76,6 +76,11 @@ int vga_port_out(uint16_t port, int size, uint32_t v)
   return 0;
 }
 
+int vga_probe_hit(void)
+{
+  return 0;
+}
+
 int vga_debug(struct frame *f, const uint8_t *code, const uint8_t *esi_byte, int code32)
 {
   (void)f;

@@ -53,6 +53,8 @@ void trap_dispatch(struct frame *f)
     dpmi_trap(f);
     return;
   }
+  if (f->vector == 1 && vga_probe_hit())
+    return;                     /* the monitor's own test of port breakpoints */
   if (f->vector >= 11 && f->vector <= 13)
   {
     /* The monitor on its way back to a client (trap_return, entry.asm),

@@ -198,10 +198,59 @@ static uint8_t attr_colour(int v)
   return (uint8_t)(c | (attr[0x14] & 0x0c) << 4);
 }
 
+/* Does this processor report port breakpoints? Once, with one on the
+   diagnostic port 80h and a write to it by the monitor itself: its debug
+   exception comes to vga_probe_hit (main.c). All processors with the
+   debugging extensions do; a virtual machine may not (KVM does not), and
+   32 bit programs' writes to the card's registers are not seen then. */
+static int probing, probe_hit;
+
+int vga_probe_hit(void)
+{
+  uint32_t dr6;
+
+  if (!probing)
+    return 0;
+  __asm__("mov %%dr6, %0" : "=r"(dr6));
+  __asm__ volatile("mov %0, %%dr6" :: "r"(dr6 & ~15u));
+  probe_hit = 1;
+  return 1;
+}
+
+static void probe_ports(void)
+{
+  static int done;
+  uint32_t cr4, a, b, c, d;
+
+  if (done)
+    return;
+  done = 1;
+  __asm__("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1));
+  (void)a; (void)b; (void)c;
+  if (d & 4)                            /* DE */
+  {
+    __asm__("mov %%cr4, %0" : "=r"(cr4));
+    __asm__ volatile("mov %0, %%cr4" :: "r"(cr4 | 0x08));
+    __asm__ volatile("mov %0, %%dr0" :: "r"(0x80u));
+    __asm__ volatile("mov %0, %%dr7" :: "r"(0x00020002u | 0x400));
+    probing = 1;
+    outb(0x80, 0);
+    __asm__ volatile("nop; nop");
+    probing = 0;
+    __asm__ volatile("mov %0, %%dr7" :: "r"(0x400u));
+    __asm__ volatile("mov %0, %%cr4" :: "r"(cr4));
+  }
+  if (!probe_hit)
+    kprintf("vga: no port breakpoints on this processor (%s): 32 bit programs' writes to the VGA "
+            "registers are not seen - palette, planes and CGA colours of such programs may be wrong\n",
+            (d & 4) ? "not reported, as in a virtual machine" : "no debugging extensions");
+}
+
 static void debug_ports(int on)
 {
   uint32_t cr4;
 
+  probe_ports();
   __asm__("mov %%cr4, %0" : "=r"(cr4));
   if (on)
   {

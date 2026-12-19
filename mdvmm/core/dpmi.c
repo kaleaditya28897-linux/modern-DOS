@@ -1292,6 +1292,24 @@ void dpmi_irq(struct frame *f, int irq)
   uint8_t vec = irq < 8 ? 0x08 + irq : 0x70 + irq - 8;
   struct frame v;
 
+  /* Handlers that let the next interrupt in before they are done nest,
+     each on a level of the host stack: when interrupts come faster than
+     the client deals with them (a timer set fast on a slow machine; a
+     virtual machine handing in late ticks in a row) there is an end to
+     the levels. This one is lost then, as on a machine that cannot keep
+     up, instead of the monitor. */
+  if (tsp >= MAX_TRANS - 4 || hstack_cur < 2 * HOST_LEVEL + 0x200 ||
+      (!(f->eflags & EFL_VM) && f->ss == HDATA_SEL && f->esp < 2 * HOST_LEVEL + 0x200))
+  {
+    static uint32_t lost;
+    lost++;
+    if (!(lost & (lost - 1)))           /* the 1st, 2nd, 4th, 8th ... */
+      kprintf("dpmi: interrupt %d lost: the client's handlers are %u deep (%u lost so far)\n", irq, tsp, lost);
+    if (irq >= 8)
+      outb(0xa0, (uint8_t)(0x60 | (irq - 8)));
+    outb(0x20, (uint8_t)(0x60 | (irq < 8 ? irq : 2)));
+    enter_frame(f);
+  }
   mark_irq = (uint32_t)irq + 1;
   if (cl.pmint[vec].sel)
     pm_handler(f, cl.pmint[vec], T_TO_PM_HANDLER, 0, f->eflags);

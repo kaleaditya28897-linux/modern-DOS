@@ -128,7 +128,7 @@ static void t_timer(void)
 
   /* wait for 6 BIOS ticks, mixing pure PM time and real mode DOS calls */
   t0 = _farpeekl(_dos_ds, 0x46c);
-  for (n = 0; n < 20000000ul && _farpeekl(_dos_ds, 0x46c) - t0 < 6; n++)
+  for (n = 0; n < 2000000000ul && _farpeekl(_dos_ds, 0x46c) - t0 < 6; n++)
     if (n % 4096 == 0)
     {
       regs.h.ah = 0x2c;                 /* DOS get time */

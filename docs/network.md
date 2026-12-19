@@ -152,6 +152,10 @@ the emulator writes zeroes where a processor leaves what was there (the
 upper half of a segment register pushed as 32 bits), and its time is
 not a machine's (the monitor's clock was once set by timer interrupts
 that a virtual machine hands in late and all at once).
+Under KVM the checks of 32 bit programs that write the VGA registers on
+UEFI boots fail (COMPAT UEFI, GAME DPMI): the monitor sees those writes
+by port breakpoints, which KVM does not report - the monitor's log says
+so ("vga: no port breakpoints on this processor").
 
 Started from a CD (the BIOS edition, read-only) the SSH server runs, but
 commands over SSH are refused - their output is a file - while files can
