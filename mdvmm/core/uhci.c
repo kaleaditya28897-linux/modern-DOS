@@ -12,14 +12,17 @@
  *
  * Schedule: every frame runs the interrupt queue heads (one per HID
  * endpoint, a ring of transfer descriptors each) and then the control
- * queue head. Control transfers are done synchronously at start-up; the
- * reports are collected on timer ticks (uhci_poll). Devices are found at
- * start-up only.
+ * queue head. Control transfers are done synchronously; the reports are
+ * collected on timer ticks (uhci_poll). A hub's status change endpoint is
+ * read like a keyboard's reports, and the root ports are looked at every
+ * few seconds: devices may come and go, and one that is plugged in is set
+ * up on the tick, which stops the machine for a few tenths of a second.
  */
 #include "core.h"
 
 #define MAX_HC      8
-#define MAX_EP      8                   /* HID endpoints, all controllers */
+#define MAX_EP      16                  /* HID and hub endpoints, all controllers */
+#define MAX_DEV     24                  /* devices, all controllers */
 #define NTD         8                   /* reports queued per endpoint */
 #define MAX_DEPTH   4                   /* hubs behind hubs */
 
@@ -86,9 +89,21 @@ struct uhci {
 #define CTRL_DATA   0x840               /* up to 1984 bytes */
 #define CTRL_MAXDATA 1984
 
+enum { KBD, MOUSE, HUB };
+
+struct udev {                           /* a device with an address */
+  struct uhci *hc;
+  int addr;                             /* 0: entry not in use */
+  int parent, port;                     /* its hub's address (0: the controller) and port */
+  int ls, mps, depth;
+  int hub_ports;                        /* a hub */
+  int changed;                          /* a hub reported a change */
+};
+
 struct hidep {
   struct uhci *hc;
-  int mouse;
+  int addr;
+  int kind;
   uint32_t page;                        /* QH at 0, TDs at 0x20.., buffers at 0x800.. */
   uint32_t token;                       /* without the toggle */
   uint32_t status;
@@ -97,6 +112,7 @@ struct hidep {
 
 static struct uhci hcs[MAX_HC];
 static struct hidep eps[MAX_EP];
+static struct udev devs[MAX_DEV];
 static int nhc, nep;
 
 static void mdelay(uint32_t ms)
@@ -194,7 +210,7 @@ static int control(struct uhci *h, int addr, int ls, int mps, uint8_t type, uint
 /* ---------------------------------------------------------------- */
 /* devices                                                          */
 
-static void hid_endpoint(struct uhci *h, int addr, int ls, int ep, int mps, int mouse)
+static void hid_endpoint(struct uhci *h, int addr, int ls, int ep, int mps, int kind)
 {
   struct hidep *e;
   uint8_t *page;
@@ -210,13 +226,16 @@ static void hid_endpoint(struct uhci *h, int addr, int ls, int ep, int mps, int 
     return;
   if (mps > 64)
     mps = 64;
-  if (mps < 3)
+  if (mps < 3 && kind != HUB)
     mps = 3;
+  if (mps < 1)
+    mps = 1;
   page = pool_ptr(e->page);
   q = (struct qh *)page;
   td = (struct td *)(page + 0x20);
   e->hc = h;
-  e->mouse = mouse;
+  e->addr = addr;
+  e->kind = kind;
   e->token = PID_IN | (uint32_t)addr << 8 | (uint32_t)(ep & 0xf) << 15 | (uint32_t)(mps - 1) << 21;
   e->status = TD_ACTIVE | TD_CERR3 | (ls ? TD_LS : 0);
   for (i = 0; i < NTD; i++)             /* a ring: the controller takes one per frame */
@@ -233,16 +252,76 @@ static void hid_endpoint(struct uhci *h, int addr, int ls, int ep, int mps, int 
   nep++;
 }
 
-static void hub(struct uhci *h, int addr, int mps, int depth);
+static void hub_scan(struct udev *d, int settle);
 
-/* a device answers at address 0: give it an address and look at it */
-static void new_device(struct uhci *h, int ls, int depth, const char *where)
+static struct udev *find(struct uhci *h, int parent, int port)
+{
+  int i;
+
+  for (i = 0; i < MAX_DEV; i++)
+    if (devs[i].addr && devs[i].hc == h && devs[i].parent == parent && devs[i].port == port)
+      return &devs[i];
+  return 0;
+}
+
+/* a device is gone: its endpoints leave the schedule; what was behind a
+   hub goes with it */
+static void remove_device(struct udev *d)
+{
+  struct uhci *h = d->hc;
+  static const uint8_t none[8];
+  int i, j, k;
+
+  for (i = 0; i < MAX_DEV; i++)
+    if (devs[i].addr && devs[i].hc == h && devs[i].parent == d->addr)
+      remove_device(&devs[i]);
+  for (i = j = 0; i < nep; i++)
+  {
+    struct qh *q = pool_ptr(eps[i].page), *prev;
+
+    if (eps[i].hc != h || eps[i].addr != d->addr)
+    {
+      eps[j++] = eps[i];
+      continue;
+    }
+    prev = (struct qh *)((uint8_t *)pool_ptr(h->page) + QH_START);
+    for (k = 0; k < nep; k++)           /* the queue head that points to this one */
+      if (eps[k].hc == h && ((struct qh *)pool_ptr(eps[k].page))->link == (eps[i].page | LINK_QH))
+        prev = pool_ptr(eps[k].page);
+    if (prev->link == (eps[i].page | LINK_QH))
+      prev->link = q->link;
+    mdelay(2);                          /* the controller may still be in it */
+    if (eps[i].kind == KBD)             /* no key stays down */
+      usbkbd_report(none);
+    else if (eps[i].kind == MOUSE)
+      mouse_input(0, 0, 0);
+    page_free(eps[i].page);
+  }
+  nep = j;
+  d->addr = 0;
+}
+
+/* a device answers at address 0 on `port` of the hub at address `parent`
+   (0: of the controller): give it an address and look at it */
+static void new_device(struct uhci *h, int ls, int depth, const char *where, int parent, int port)
 {
   uint8_t d[18], cfg[256];
-  int mps = 8, addr, total, off, n, cur = -1, nif = 0, i, is_hub = 0;
+  int mps = 8, addr, total, off, n, cur = -1, nif = 0, i, is_hub = 0, hub_ep = 0, hub_mps = 1;
   struct { int ifnum, ep, mps, mouse; } ifs[2];
+  struct udev *u = 0;
 
-  if (h->next_addr > 127)
+  for (i = 0; i < MAX_DEV && !u; i++)
+    if (!devs[i].addr)
+      u = &devs[i];
+  for (addr = 1; addr < 128; addr++)    /* the lowest address not in use here */
+  {
+    for (i = 0; i < MAX_DEV; i++)
+      if (devs[i].addr == addr && devs[i].hc == h)
+        break;
+    if (i == MAX_DEV)
+      break;
+  }
+  if (!u || addr == 128)
     return;
   if (control(h, 0, ls, 8, 0x80, 6, 0x0100, 0, 8, d) < 8)
   {
@@ -251,7 +330,6 @@ static void new_device(struct uhci *h, int ls, int depth, const char *where)
   }
   if (d[7] == 16 || d[7] == 32 || d[7] == 64)
     mps = d[7];
-  addr = h->next_addr++;
   if (control(h, 0, ls, mps, 0x00, 5, (uint16_t)addr, 0, 0, 0) < 0)
   {
     kprintf("uhci: %s: cannot set the address\n", where);
@@ -278,8 +356,11 @@ static void new_device(struct uhci *h, int ls, int depth, const char *where)
     {
       cur = -1;
       if (cfg[off + 5] == 9)
+      {
         is_hub = 1;
-      if (nif < 2 && cfg[off + 5] == 3 && cfg[off + 6] == 1 &&
+        cur = -2;                       /* its endpoint is the hub's */
+      }
+      else if (nif < 2 && cfg[off + 5] == 3 && cfg[off + 6] == 1 &&
           (cfg[off + 7] == 1 || cfg[off + 7] == 2))     /* HID boot keyboard / mouse */
       {
         cur = nif++;
@@ -288,21 +369,50 @@ static void new_device(struct uhci *h, int ls, int depth, const char *where)
         ifs[cur].ep = 0;
       }
     }
-    else if (cfg[off + 1] == 5 && off + 7 <= total && cur >= 0 && !ifs[cur].ep &&
-             (cfg[off + 2] & 0x80) && (cfg[off + 3] & 3) == 3)   /* interrupt IN */
+    else if (cfg[off + 1] == 5 && off + 7 <= total && (cfg[off + 2] & 0x80) &&
+             (cfg[off + 3] & 3) == 3)                   /* interrupt IN */
     {
-      ifs[cur].ep = cfg[off + 2];
-      ifs[cur].mps = (cfg[off + 4] | cfg[off + 5] << 8) & 0x7ff;
+      if (cur == -2 && !hub_ep)
+      {
+        hub_ep = cfg[off + 2];
+        hub_mps = (cfg[off + 4] | cfg[off + 5] << 8) & 0x7ff;
+      }
+      else if (cur >= 0 && !ifs[cur].ep)
+      {
+        ifs[cur].ep = cfg[off + 2];
+        ifs[cur].mps = (cfg[off + 4] | cfg[off + 5] << 8) & 0x7ff;
+      }
     }
   }
   kprintf("uhci: %s: device %04x:%04x, address %d%s\n", where, d[8] | d[9] << 8,
           d[10] | d[11] << 8, addr, ls ? ", low speed" : "");
+  /* from here on the device is known, of use or not: it is left alone
+     until it is pulled */
+  memset(u, 0, sizeof(*u));
+  u->hc = h;
+  u->addr = addr;
+  u->parent = parent;
+  u->port = port;
+  u->ls = ls;
+  u->mps = mps;
+  u->depth = depth;
   if (control(h, addr, ls, mps, 0x00, 9, cfg[5], 0, 0, 0) < 0)    /* SET_CONFIGURATION */
     return;
   if (is_hub)
   {
-    if (depth < MAX_DEPTH)
-      hub(h, addr, mps, depth + 1);
+    uint8_t hd[16];
+    int p;
+
+    if (depth >= MAX_DEPTH || control(h, addr, 0, mps, 0xa0, 6, 0x2900, 0, 8, hd) < 7)
+      return;
+    u->hub_ports = hd[2] > 15 ? 15 : hd[2];
+    kprintf("uhci: hub at address %d, %d ports\n", addr, u->hub_ports);
+    for (p = 1; p <= u->hub_ports; p++)
+      control(h, addr, 0, mps, 0x23, 3, 8, (uint16_t)p, 0, 0);    /* PORT_POWER */
+    mdelay(hd[5] * 2u + 100);
+    hub_scan(u, 0);
+    if (hub_ep)                         /* changes from now on */
+      hid_endpoint(h, addr, 0, hub_ep, hub_mps, HUB);
     return;
   }
   for (i = 0; i < nif; i++)
@@ -311,31 +421,54 @@ static void new_device(struct uhci *h, int ls, int depth, const char *where)
       continue;
     control(h, addr, ls, mps, 0x21, 0x0b, 0, (uint16_t)ifs[i].ifnum, 0, 0);   /* boot protocol */
     control(h, addr, ls, mps, 0x21, 0x0a, 0, (uint16_t)ifs[i].ifnum, 0, 0);   /* SET_IDLE: on change */
-    hid_endpoint(h, addr, ls, ifs[i].ep, ifs[i].mps, ifs[i].mouse);
+    hid_endpoint(h, addr, ls, ifs[i].ep, ifs[i].mps, ifs[i].mouse ? MOUSE : KBD);
     kprintf("uhci: %s: %s\n", where, ifs[i].mouse ? "mouse" : "keyboard");
   }
 }
 
-/* a hub: power its ports, reset the connected ones, look at the devices */
-static void hub(struct uhci *h, int addr, int mps, int depth)
+static void hub_where(char *where, int addr, int p)
 {
-  uint8_t d[16], st[4];
-  int ports, p, i;
-  char where[24];
+  where[0] = 'h'; where[1] = 'u'; where[2] = 'b'; where[3] = ' ';
+  where[4] = (char)('0' + addr / 10 % 10); where[5] = (char)('0' + addr % 10);
+  where[6] = ' '; where[7] = 'p'; where[8] = 'o'; where[9] = 'r'; where[10] = 't'; where[11] = ' ';
+  where[12] = (char)('0' + p / 10); where[13] = (char)('0' + p % 10); where[14] = 0;
+}
 
-  if (control(h, addr, 0, mps, 0xa0, 6, 0x2900, 0, 8, d) < 7)
-    return;
-  ports = d[2];
-  if (ports > 15)
-    ports = 15;
-  kprintf("uhci: hub at address %d, %d ports\n", addr, ports);
-  for (p = 1; p <= ports; p++)
-    control(h, addr, 0, mps, 0x23, 3, 8, (uint16_t)p, 0, 0);    /* PORT_POWER */
-  mdelay(d[5] * 2 + 100);
-  for (p = 1; p <= ports; p++)
+/* a hub: look at every port; devices that went, devices that came (those
+   are reset and looked at) */
+static void hub_scan(struct udev *u, int settle)
+{
+  struct uhci *h = u->hc;
+  int addr = u->addr, mps = u->mps, p, i;
+  uint8_t st[4];
+  char where[24];
+  struct udev *c;
+
+  for (p = 1; p <= u->hub_ports; p++)
   {
-    if (control(h, addr, 0, mps, 0xa3, 0, 0, (uint16_t)p, 4, st) < 4 || !(st[0] & 1))
-      continue;                         /* nothing connected */
+    if (control(h, addr, 0, mps, 0xa3, 0, 0, (uint16_t)p, 4, st) < 4)
+      continue;
+    for (i = 0; i < 5; i++)             /* clear C_PORT_CONNECTION .. C_PORT_RESET */
+      if (st[2] & 1 << i)
+        control(h, addr, 0, mps, 0x23, 1, (uint16_t)(16 + i), (uint16_t)p, 0, 0);
+    hub_where(where, addr, p);
+    c = find(h, addr, p);
+    if (c && ((st[2] & 1) || !(st[0] & 1)))
+    {
+      kprintf("uhci: %s: device removed\n", where);
+      remove_device(c);
+      c = 0;
+    }
+    if (!(st[0] & 1) || c)
+      continue;                         /* nothing connected, or known */
+    if (settle)
+    {
+      mdelay(100);                      /* the plug's contacts */
+      if (control(h, addr, 0, mps, 0xa3, 0, 0, (uint16_t)p, 4, st) < 4 || !(st[0] & 1))
+        continue;
+      if (st[2] & 1)
+        control(h, addr, 0, mps, 0x23, 1, 16, (uint16_t)p, 0, 0);
+    }
     control(h, addr, 0, mps, 0x23, 3, 4, (uint16_t)p, 0, 0);    /* PORT_RESET */
     for (i = 0; i < 50; i++)
     {
@@ -349,11 +482,7 @@ static void hub(struct uhci *h, int addr, int mps, int depth)
     if (!(st[0] & 2))
       continue;                         /* not enabled */
     mdelay(20);
-    where[0] = 'h'; where[1] = 'u'; where[2] = 'b'; where[3] = ' ';
-    where[4] = (char)('0' + addr / 10 % 10); where[5] = (char)('0' + addr % 10);
-    where[6] = ' '; where[7] = 'p'; where[8] = 'o'; where[9] = 'r'; where[10] = 't'; where[11] = ' ';
-    where[12] = (char)('0' + p / 10); where[13] = (char)('0' + p % 10); where[14] = 0;
-    new_device(h, st[1] & 2 ? 1 : 0, depth, where);     /* bit 9: low speed */
+    new_device(h, st[1] & 2 ? 1 : 0, u->depth + 1, where, addr, p);   /* bit 9: low speed */
   }
 }
 
@@ -389,7 +518,7 @@ static void root_port(struct uhci *h, int n, int index)
     return;
   }
   mdelay(20);
-  new_device(h, v & PORT_LSDA ? 1 : 0, 0, where);
+  new_device(h, v & PORT_LSDA ? 1 : 0, 0, where, 0, n + 1);
 }
 
 static void uhci_found(int bus, int dev, int fn)
@@ -485,11 +614,16 @@ void uhci_init(void)
   pci_scan(0x0c0300, uhci_found);
 }
 
-/* timer tick: collect the reports */
+/* timer tick: collect the reports; ports that changed */
 void uhci_poll(void)
 {
-  int i;
+  static int busy;
+  static uint32_t calls;
+  int i, p;
 
+  if (busy)
+    return;
+  busy = 1;
   for (i = 0; i < nep; i++)
   {
     struct hidep *e = &eps[i];
@@ -507,10 +641,16 @@ void uhci_poll(void)
       if (!(st & TD_FATAL))
       {
         int len = (int)((st + 1) & 0x7ff);
-        if (e->mouse && len >= 3)
+        if (e->kind == MOUSE && len >= 3)
           mouse_input(r[0] & 7, (int8_t)r[1], (int8_t)r[2]);
-        else if (!e->mouse && len >= 8)
+        else if (e->kind == KBD && len >= 8)
           usbkbd_report(r);
+        else if (e->kind == HUB)
+        {
+          for (p = 0; p < MAX_DEV; p++)
+            if (devs[p].addr == e->addr && devs[p].hc == e->hc)
+              devs[p].changed = 1;
+        }
       }
       /* again: the ring has an even number of TDs, so each one keeps its
          data toggle */
@@ -518,4 +658,33 @@ void uhci_poll(void)
       e->next++;
     }
   }
+  for (i = 0; i < MAX_DEV; i++)
+    if (devs[i].addr && devs[i].changed)
+    {
+      devs[i].changed = 0;
+      hub_scan(&devs[i], 1);
+    }
+  if (!(++calls & 63))                  /* the root ports, every few seconds */
+    for (i = 0; i < nhc; i++)
+      for (p = 0; p < 2; p++)
+      {
+        uint16_t reg = hcs[i].io + PORTSC(p), v = inw(reg);
+        struct udev *c = find(&hcs[i], 0, p + 1);
+
+        if (v == 0xffff || !(v & (PORT_CSC | PORT_PEC)))
+          continue;
+        outw(reg, (v & PORT_PE) | PORT_CSC | PORT_PEC);
+        if (c && ((v & PORT_CSC) || !(v & PORT_CCS)))
+        {
+          kprintf("uhci: controller %d port %d: device removed\n", i, p + 1);
+          remove_device(c);
+          c = 0;
+        }
+        if ((v & PORT_CCS) && (v & PORT_CSC) && !c)
+        {
+          mdelay(100);                  /* the plug's contacts */
+          root_port(&hcs[i], p, i);
+        }
+      }
+  busy = 0;
 }

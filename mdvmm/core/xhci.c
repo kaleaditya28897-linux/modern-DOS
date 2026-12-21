@@ -2,19 +2,27 @@
  *
  * Takes each xHCI controller from the firmware (legacy support handoff),
  * resets it and sets up the command ring, one event ring and the device
- * context array. Every device on a root port is addressed; up to two HID
- * boot interfaces of each (keyboard, mouse) are configured and get a ring
- * of interrupt IN transfers. Reports go to usbkbd.c and mouse.c.
+ * context array. Every device on a root port or behind a hub is
+ * addressed; up to two HID boot interfaces of each (keyboard, mouse) are
+ * configured and get a ring of interrupt IN transfers. Reports go to
+ * usbkbd.c and mouse.c.
+ *
+ * Hubs (low, full and high speed; a USB 3 hub is used through its USB 2
+ * half) get such a ring for their status change endpoint. Devices may
+ * come and go: a root port's change is an event, a hub's a report.
  *
  * No interrupts: the event ring is polled on every timer tick and from
- * INT 16h. Not yet: devices behind hubs, hotplug after boot, keyboard
- * LEDs. All rings and contexts are pool pages (below 4GB).
+ * INT 16h; a device that is plugged in is set up there too, which stops
+ * the machine for a few tenths of a second. Not yet: keyboard LEDs. All
+ * rings and contexts are pool pages (below 4GB).
  */
 #include "core.h"
 
 #define MAX_HC       4
-#define MAX_KBD      8                  /* HID interfaces, all devices */
-#define MAX_SLOTS    16
+#define MAX_KBD      16                 /* HID interfaces and hubs, all devices */
+#define MAX_SLOTS    32
+#define MAX_DEV      32
+#define MAX_TIER     5                  /* hubs behind hubs: the route string's length */
 #define NBUF         8                  /* queued report transfers */
 #define MAX_IF       2                  /* HID interfaces used per device */
 
@@ -42,7 +50,9 @@
 #define PORT_PED     (1u << 1)
 #define PORT_PR      (1u << 4)
 #define PORT_PP      (1u << 9)
+#define PORT_CSC     (1u << 17)
 #define PORT_PRC     (1u << 21)
+#define PORT_CHANGES (0x7fu << 17)
 #define PORT_KEEP    (PORT_PP | 3u << 14 | 7u << 25)   /* safe to write back */
 
 /* TRB types */
@@ -52,11 +62,15 @@
 #define TRB_STATUS   4
 #define TRB_LINK     6
 #define TRB_ENABLE_SLOT  9
+#define TRB_DISABLE_SLOT 10
 #define TRB_ADDRESS      11
 #define TRB_CONFIG_EP    12
 #define TRB_EVALUATE     13
+#define TRB_RESET_EP     14
+#define TRB_SET_DEQ      16
 #define EV_TRANSFER  32
 #define EV_COMMAND   33
+#define EV_PORT      34
 
 #define CC_SUCCESS   1
 #define CC_SHORT     13
@@ -66,10 +80,29 @@ struct ring {
   uint32_t idx, cycle;
 };
 
-struct kbd {                            /* a HID boot interface */
+struct dev {                            /* a device with a slot */
   struct hc *hc;
+  int slot;                             /* 0: entry not in use */
+  int parent;                           /* its hub in devs[], -1: a root port */
+  uint32_t port;                        /* the port there */
+  uint32_t root, route;                 /* root port and route string */
+  uint32_t speed;                       /* 1 full, 2 low, 3 high, 4 super */
+  uint32_t tt;                          /* slot context: the hub that translates, its port */
+  int tier;                             /* hubs above it */
+  uint32_t hub_ports, ttt;              /* a hub: ports, think time */
+  int changed;                          /* a hub reported a change */
+  struct ring ep0;
+  uint32_t out;                         /* device context page */
+};
+
+enum { KBD, MOUSE, HUB };
+
+struct kbd {                            /* an interrupt endpoint: HID boot interface, hub */
+  struct hc *hc;
+  struct dev *dev;
   int slot, dci;
-  int mouse;                            /* else a keyboard */
+  int kind;
+  int halted, errors;                   /* stopped by an error; errors in a row */
   struct ring ring;
   uint32_t bufs;                        /* page: NBUF reports, 64 bytes apart */
   uint32_t next;                        /* buffer of the next completion */
@@ -81,16 +114,20 @@ struct hc {
   uint32_t csz;                         /* context size: 32 or 64 */
   uint32_t ports, slots;
   uint32_t dcbaa;
+  uint32_t in, buf;                     /* pages: input context, control data */
   struct ring cmd;
   uint32_t ev_phys, ev_idx, ev_cycle;
+  int port_change;                      /* a root port reported a change */
   /* last command completion / control transfer event */
   int cmd_done, cmd_cc, cmd_slot;
-  int xfer_done, xfer_cc;
+  int xfer_done, xfer_cc, xfer_slot;
+  uint32_t xfer_trb;                    /* the status stage */
   uint32_t xfer_left;
 };
 
 static struct hc hcs[MAX_HC];
 static struct kbd kbds[MAX_KBD];
+static struct dev devs[MAX_DEV];
 static int nhc, nkbd;
 
 static uint32_t r32(volatile uint8_t *base, int r)
@@ -138,9 +175,10 @@ static int ring_init(struct ring *r)
   return 1;
 }
 
-static void ring_push(struct ring *r, uint32_t d0, uint32_t d1, uint32_t d2, uint32_t d3)
+/* returns the TRB's address */
+static uint32_t ring_push(struct ring *r, uint32_t d0, uint32_t d1, uint32_t d2, uint32_t d3)
 {
-  uint32_t *t = (uint32_t *)pool_ptr(r->phys) + r->idx * 4;
+  uint32_t *t = (uint32_t *)pool_ptr(r->phys) + r->idx * 4, at = r->phys + r->idx * 16;
 
   t[0] = d0;
   t[1] = d1;
@@ -154,25 +192,39 @@ static void ring_push(struct ring *r, uint32_t d0, uint32_t d1, uint32_t d2, uin
     r->cycle ^= 1;
     r->idx = 0;
   }
+  return at;
 }
 
 /* ---------------------------------------------------------------- */
 /* events                                                           */
 
+static void kbd_queue(struct kbd *k, uint32_t buf)
+{
+  ring_push(&k->ring, buf, 0, 8, TRB_NORMAL << 10 | 1 << 5 | 1 << 2);   /* IOC ISP */
+}
+
 static void kbd_complete(struct kbd *k, uint32_t cc)
 {
   uint32_t buf = k->bufs + (k->next % NBUF) * 64;
 
-  if (cc == CC_SUCCESS || cc == CC_SHORT)
+  if (cc != CC_SUCCESS && cc != CC_SHORT)
+  {
+    k->halted = 1;                      /* the endpoint stands: xhci_poll starts it again */
+    k->errors++;
+    return;
+  }
+  k->errors = 0;
+  if (k->kind == HUB)
+    k->dev->changed = 1;
+  else
   {
     const uint8_t *r = pool_ptr(buf);
-    if (k->mouse)
+    if (k->kind == MOUSE)
       mouse_input(r[0] & 7, (int8_t)r[1], (int8_t)r[2]);
     else
       usbkbd_report(r);
   }
-  /* give the buffer back */
-  ring_push(&k->ring, buf, 0, 8, TRB_NORMAL << 10 | 1 << 5 | 1 << 2);   /* IOC ISP */
+  kbd_queue(k, buf);                    /* give the buffer back */
   k->next++;
   k->hc->db[k->slot] = (uint32_t)k->dci;
 }
@@ -200,14 +252,22 @@ static int events(struct hc *h)
       h->cmd_cc = (int)cc;
       h->cmd_slot = (int)slot;
     }
+    else if (type == EV_PORT)
+      h->port_change = 1;
     else if (type == EV_TRANSFER)
     {
       for (i = 0; i < nkbd; i++)
         if (kbds[i].hc == h && kbds[i].slot == (int)slot && kbds[i].dci == (int)ep)
           break;
       if (i < nkbd)
-        kbd_complete(&kbds[i], cc);
-      else if (ep == 1)
+      {
+        if (!kbds[i].halted)
+          kbd_complete(&kbds[i], cc);
+      }
+      /* a control transfer ends with its status stage, or with an error
+         (a short data stage may report itself before that) */
+      else if (ep == 1 && (int)slot == h->xfer_slot &&
+               (e[0] == h->xfer_trb || (cc != CC_SUCCESS && cc != CC_SHORT)))
       {
         h->xfer_done = 1;
         h->xfer_cc = (int)cc;
@@ -223,13 +283,6 @@ static int events(struct hc *h)
     n++;
   }
   return n;
-}
-
-void xhci_poll(void)
-{
-  int i;
-  for (i = 0; i < nhc; i++)
-    events(&hcs[i]);
 }
 
 static int command(struct hc *h, uint32_t d0, uint32_t d3)
@@ -248,33 +301,51 @@ static int command(struct hc *h, uint32_t d0, uint32_t d3)
   return h->cmd_done ? h->cmd_cc : -1;
 }
 
-/* control transfer on EP0 of slot; data (if any) in the page buf */
-static int control(struct hc *h, struct ring *ep0, int slot, uint8_t type, uint8_t req,
-                   uint16_t value, uint16_t index, uint16_t len, uint32_t buf)
+/* an endpoint that stopped at an error goes on behind what was queued */
+static int ep_restart(struct dev *d, int dci, struct ring *r)
 {
+  uint32_t id = (uint32_t)dci << 16 | (uint32_t)d->slot << 24;
+
+  command(d->hc, 0, TRB_RESET_EP << 10 | id);
+  return command(d->hc, (r->phys + r->idx * 16) | r->cycle, TRB_SET_DEQ << 10 | id) == CC_SUCCESS;
+}
+
+/* control transfer on EP0 of a device; data (if any) in the page hc->buf */
+static int control(struct dev *d, uint8_t type, uint8_t req, uint16_t value, uint16_t index,
+                   uint16_t len)
+{
+  struct hc *h = d->hc;
   int in = (type & 0x80) != 0;
   uint32_t i, trt = len ? (in ? 3 : 2) : 0;
 
   h->xfer_done = 0;
-  ring_push(ep0, (uint32_t)type | (uint32_t)req << 8 | (uint32_t)value << 16,
+  h->xfer_slot = d->slot;
+  h->xfer_trb = 0;
+  ring_push(&d->ep0, (uint32_t)type | (uint32_t)req << 8 | (uint32_t)value << 16,
             (uint32_t)index | (uint32_t)len << 16, 8, TRB_SETUP << 10 | 1 << 6 | trt << 16);
   if (len)
-    ring_push(ep0, buf, 0, len, TRB_DATA << 10 | (in ? 1u << 16 : 0));
-  ring_push(ep0, 0, 0, 0, TRB_STATUS << 10 | 1 << 5 | (len && in ? 0 : 1u << 16));
-  h->db[slot] = 1;
+    ring_push(&d->ep0, h->buf, 0, len, TRB_DATA << 10 | (in ? 1u << 16 : 0));
+  h->xfer_trb = ring_push(&d->ep0, 0, 0, 0, TRB_STATUS << 10 | 1 << 5 | (len && in ? 0 : 1u << 16));
+  h->db[d->slot] = 1;
   for (i = 0; i < 500000 && !h->xfer_done; i++)
   {
     events(h);
     if (!h->xfer_done)
       udelay(1);
   }
+  h->xfer_slot = 0;
   if (!h->xfer_done)
     return -1;
-  return h->xfer_cc == CC_SUCCESS || h->xfer_cc == CC_SHORT ? 0 : h->xfer_cc;
+  if (h->xfer_cc == CC_SUCCESS || h->xfer_cc == CC_SHORT)
+    return 0;
+  ep_restart(d, 1, &d->ep0);            /* a stall: the next transfer must not wait for nothing */
+  return h->xfer_cc;
 }
 
 /* ---------------------------------------------------------------- */
 /* devices                                                          */
+
+static void hub_scan(struct dev *d, int settle);
 
 static uint32_t *ctx(uint32_t page, struct hc *h, int n)
 {
@@ -282,7 +353,7 @@ static uint32_t *ctx(uint32_t page, struct hc *h, int n)
 }
 
 /* xHCI interval (2^n x 125 us) from bInterval */
-static uint32_t ep_interval(int speed, uint8_t binterval)
+static uint32_t ep_interval(uint32_t speed, uint8_t binterval)
 {
   uint32_t n = 3, frames = binterval ? binterval : 1;
 
@@ -293,101 +364,184 @@ static uint32_t ep_interval(int speed, uint8_t binterval)
   return n;                             /* full/low speed: frames */
 }
 
-static void port_device(struct hc *h, uint32_t port)
+/* "3", or "3.1.2" for port 2 of the hub at port 1 of the hub at root port 3 */
+static const char *where(const struct dev *d)
 {
-  uint32_t ps = r32(h->op, OP_PORTSC(port)), speed, mps, in, out, buf, cfgval;
-  struct ring ep0;
-  struct kbd *k;
-  uint8_t *b;
-  uint32_t *c;
-  struct { int ifnum, mouse, ep, mps, interval; } ifs[MAX_IF];
-  int slot, cc, off, total, nif = 0, cur = -1, i, n, maxdci;
+  static char s[20];
+  uint32_t v = d->root;
+  int n = 0, t;
 
-  if (!(ps & PORT_CCS))
-    return;
-  if (!(ps & PORT_PED))                 /* USB 2 ports need a reset */
+  for (t = -1; t < d->tier; v = (d->route >> (4 * ++t)) & 15)
   {
-    w32(h->op, OP_PORTSC(port), (ps & PORT_KEEP) | PORT_PR);
-    if (!wait32(h->op, OP_PORTSC(port), PORT_PRC, PORT_PRC, 500))
-      return;
-    ps = r32(h->op, OP_PORTSC(port));
-    w32(h->op, OP_PORTSC(port), (ps & PORT_KEEP) | PORT_PRC);
-    udelay(20000);                      /* reset recovery */
-    ps = r32(h->op, OP_PORTSC(port));
-    if (!(ps & PORT_PED))
-      return;
+    if (t >= 0)
+      s[n++] = '.';
+    if (v >= 100)
+      s[n++] = (char)('0' + v / 100 % 10);
+    if (v >= 10)
+      s[n++] = (char)('0' + v / 10 % 10);
+    s[n++] = (char)('0' + v % 10);
   }
-  speed = (ps >> 10) & 0xf;
-  mps = speed == 4 ? 512 : speed == 3 ? 64 : 8;
+  s[n] = 0;
+  return s;
+}
 
+static void slot_ctx(const struct dev *d, uint32_t *c, int entries)
+{
+  c[0] = d->route | d->speed << 20 | (d->hub_ports ? 1u << 26 : 0) | (uint32_t)entries << 27;
+  c[1] = d->root << 16 | d->hub_ports << 24;
+  c[2] = d->tt | (d->hub_ports && d->speed == 3 ? d->ttt << 16 : 0);
+}
+
+static void ep0_ctx(const struct dev *d, uint32_t *c, uint32_t mps)
+{
+  c[1] = 3u << 1 | 4u << 3 | mps << 16; /* CErr 3, control */
+  c[2] = (d->ep0.phys + d->ep0.idx * 16) | d->ep0.cycle;
+  c[4] = 8;
+}
+
+/* a device is gone (or of no use): its slot, its endpoints, and what was
+   behind it if it was a hub */
+static void remove_device(struct dev *d)
+{
+  struct hc *h = d->hc;
+  static const uint8_t none[8];
+  int i, j;
+
+  for (i = 0; i < MAX_DEV; i++)
+    if (devs[i].slot && devs[i].hc == h && devs[i].parent == (int)(d - devs))
+      remove_device(&devs[i]);
+  for (i = j = 0; i < nkbd; i++)
+  {
+    if (kbds[i].dev != d)
+    {
+      kbds[j++] = kbds[i];
+      continue;
+    }
+    if (kbds[i].kind == KBD)            /* no key stays down */
+      usbkbd_report(none);
+    else if (kbds[i].kind == MOUSE)
+      mouse_input(0, 0, 0);
+    page_free(kbds[i].ring.phys);
+    page_free(kbds[i].bufs);
+  }
+  nkbd = j;
+  command(h, 0, TRB_DISABLE_SLOT << 10 | (uint32_t)d->slot << 24);
+  ((uint32_t *)pool_ptr(h->dcbaa))[d->slot * 2] = 0;
+  if (d->out)
+    page_free(d->out);
+  if (d->ep0.phys)
+    page_free(d->ep0.phys);
+  d->slot = 0;
+}
+
+static struct dev *child(struct hc *h, int parent, uint32_t port)
+{
+  int i;
+
+  for (i = 0; i < MAX_DEV; i++)
+    if (devs[i].slot && devs[i].hc == h && devs[i].parent == parent && devs[i].port == port)
+      return &devs[i];
+  return 0;
+}
+
+/* a device waits at the default address on `port` of the hub devs[parent]
+   (-1: on a root port): give it a slot and an address and look at it */
+static void new_device(struct hc *h, int parent, uint32_t port, uint32_t speed)
+{
+  struct dev *d = 0, *p = parent >= 0 ? &devs[parent] : 0;
+  struct { int ifnum, kind, ep, mps, interval; } ifs[MAX_IF];
+  uint8_t *b = pool_ptr(h->buf);
+  uint32_t *c, mps, cfgval, settle = 0;
+  struct kbd *k;
+  int slot, cc, off, total, nif = 0, cur = -1, i, n, maxdci = 1, hub = 0;
+
+  for (i = 0; i < MAX_DEV && !d; i++)
+    if (!devs[i].slot)
+      d = &devs[i];
+  if (!d)
+    return;
   cc = command(h, 0, TRB_ENABLE_SLOT << 10);
   slot = h->cmd_slot;
   if (cc != CC_SUCCESS || slot <= 0 || slot > (int)h->slots)
     return;
-  in = page_alloc();
-  out = page_alloc();
-  buf = page_alloc();
-  if (!in || !out || !buf || !ring_init(&ep0))
-    return;
-  ((uint32_t *)pool_ptr(h->dcbaa))[slot * 2] = out;
+  memset(d, 0, sizeof(*d));
+  d->hc = h;
+  d->slot = slot;
+  d->parent = parent;
+  d->port = d->root = port;
+  d->speed = speed;
+  if (p)
+  {
+    d->root = p->root;
+    d->tier = p->tier + 1;
+    d->route = p->route | (port > 15 ? 15 : port) << (4 * p->tier);
+    if (speed < 3)                      /* low/full speed below a high speed hub */
+      d->tt = p->speed == 3 ? (uint32_t)p->slot | port << 8 : p->tt;
+  }
+  if (!(d->out = page_alloc()) || !ring_init(&d->ep0))
+    goto drop;
+  ((uint32_t *)pool_ptr(h->dcbaa))[slot * 2] = d->out;
 
   /* address the device: slot context and EP0 */
-  c = ctx(in, h, 0);
-  c[1] = 3;                             /* add slot, EP0 */
-  c = ctx(in, h, 1);
-  c[0] = speed << 20 | 1u << 27;
-  c[1] = port << 16;
-  c = ctx(in, h, 2);
-  c[1] = 3u << 1 | 4u << 3 | mps << 16; /* CErr 3, control */
-  c[2] = ep0.phys | 1;
-  c[4] = 8;
-  if ((cc = command(h, in, TRB_ADDRESS << 10 | (uint32_t)slot << 24)) != CC_SUCCESS)
+  mps = speed >= 4 ? 512 : speed == 3 ? 64 : 8;
+  memset(pool_ptr(h->in), 0, 4096);
+  ctx(h->in, h, 0)[1] = 3;              /* add slot, EP0 */
+  slot_ctx(d, ctx(h->in, h, 1), 1);
+  ep0_ctx(d, ctx(h->in, h, 2), mps);
+  if ((cc = command(h, h->in, TRB_ADDRESS << 10 | (uint32_t)slot << 24)) != CC_SUCCESS)
   {
-    kprintf("xhci: port %u: address device failed (%d)\n", port, cc);
-    return;
+    kprintf("xhci: port %s: address device failed (%d)\n", where(d), cc);
+    goto drop;
   }
 
   /* device descriptor: max packet size of EP0 */
-  b = pool_ptr(buf);
-  if (control(h, &ep0, slot, 0x80, 6, 0x0100, 0, 8, buf))
-    return;
+  if (control(d, 0x80, 6, 0x0100, 0, 8))
+  {
+    kprintf("xhci: port %s: no answer from the device\n", where(d));
+    goto drop;
+  }
   if (speed < 4 && b[7] && b[7] != mps)
   {
     mps = b[7];
-    memset(pool_ptr(in), 0, 4096);
-    ctx(in, h, 0)[1] = 2;               /* evaluate EP0 */
-    c = ctx(in, h, 2);
-    c[1] = 3u << 1 | 4u << 3 | mps << 16;
-    c[2] = ep0.phys | ep0.cycle;
-    c[4] = 8;
-    command(h, in, TRB_EVALUATE << 10 | (uint32_t)slot << 24);
+    memset(pool_ptr(h->in), 0, 4096);
+    ctx(h->in, h, 0)[1] = 2;            /* evaluate EP0 */
+    ep0_ctx(d, ctx(h->in, h, 2), mps);
+    command(h, h->in, TRB_EVALUATE << 10 | (uint32_t)slot << 24);
   }
 
-  /* configuration descriptor: HID boot interfaces (keyboard, mouse) */
-  if (control(h, &ep0, slot, 0x80, 6, 0x0200, 0, 9, buf))
-    return;
+  /* configuration descriptor: HID boot interfaces (keyboard, mouse), hub */
+  if (control(d, 0x80, 6, 0x0200, 0, 9))
+    goto drop;
   total = b[2] | b[3] << 8;
   if (total > 4096)
     total = 4096;
-  if (control(h, &ep0, slot, 0x80, 6, 0x0200, 0, (uint16_t)total, buf))
-    return;
+  if (control(d, 0x80, 6, 0x0200, 0, (uint16_t)total))
+    goto drop;
   cfgval = b[5];
   for (off = 0; off + 2 <= total && b[off] >= 2; off += b[off])
   {
-    if (b[off + 1] == 4)                /* interface */
+    if (b[off + 1] == 4 && off + 9 <= total)            /* interface */
     {
       cur = -1;
-      if (nif < MAX_IF && b[off + 5] == 3 && b[off + 6] == 1 &&
-          (b[off + 7] == 1 || b[off + 7] == 2))
+      if (b[off + 5] == 9 && !hub)
+      {
+        hub = 1;
+        cur = 0;                        /* nothing else of a hub is of use */
+        nif = 1;
+        ifs[cur].kind = HUB;
+        ifs[cur].ep = 0;
+      }
+      else if (!hub && nif < MAX_IF && b[off + 5] == 3 && b[off + 6] == 1 &&
+               (b[off + 7] == 1 || b[off + 7] == 2))
       {
         cur = nif++;
         ifs[cur].ifnum = b[off + 2];
-        ifs[cur].mouse = b[off + 7] == 2;
+        ifs[cur].kind = b[off + 7] == 2 ? MOUSE : KBD;
         ifs[cur].ep = 0;
       }
     }
-    else if (b[off + 1] == 5 && cur >= 0 && !ifs[cur].ep &&      /* interrupt IN */
-             (b[off + 2] & 0x80) && (b[off + 3] & 3) == 3)
+    else if (b[off + 1] == 5 && off + 7 <= total && cur >= 0 && !ifs[cur].ep &&
+             (b[off + 2] & 0x80) && (b[off + 3] & 3) == 3)       /* interrupt IN */
     {
       ifs[cur].ep = b[off + 2];
       ifs[cur].mps = (b[off + 4] | b[off + 5] << 8) & 0x7ff;
@@ -398,59 +552,265 @@ static void port_device(struct hc *h, uint32_t port)
     if (ifs[i].ep)
       ifs[n++] = ifs[i];
   nif = n;
+  /* a device of no use keeps its slot: so it is known, and left alone */
+  if (hub && (speed >= 4 || d->tier >= MAX_TIER))
+  {
+    kprintf("xhci: port %s: %s\n", where(d), speed >= 4 ?
+            "USB 3 hub, used through its USB 2 half" : "hub too far down, ignored");
+    return;
+  }
   if (!nif || nkbd + nif > MAX_KBD)
   {
-    kprintf("xhci: port %u: no keyboard or mouse, ignored\n", port);
+    kprintf("xhci: port %s: no keyboard or mouse, ignored\n", where(d));
     return;
   }
 
-  /* configure: boot protocol, report on change only */
-  if (control(h, &ep0, slot, 0x00, 9, (uint16_t)cfgval, 0, 0, 0))
-    return;
-  memset(pool_ptr(in), 0, 4096);
-  ctx(in, h, 0)[1] = 1;
-  maxdci = 0;
+  if (control(d, 0x00, 9, (uint16_t)cfgval, 0, 0))      /* SET_CONFIGURATION */
+    goto drop;
+  if (hub)
+  {
+    if (control(d, 0xa0, 6, 0x2900, 0, 8) || !b[2])     /* hub descriptor */
+      goto drop;
+    d->hub_ports = b[2] > 15 ? 15 : b[2];
+    d->ttt = (b[3] >> 5) & 3;
+    settle = b[5] * 2u + 100;           /* power on to power good */
+  }
+  memset(pool_ptr(h->in), 0, 4096);
+  ctx(h->in, h, 0)[1] = 1;
   for (i = 0; i < nif; i++)
   {
-    control(h, &ep0, slot, 0x21, 0x0b, 0, (uint16_t)ifs[i].ifnum, 0, 0);  /* SET_PROTOCOL boot */
-    control(h, &ep0, slot, 0x21, 0x0a, 0, (uint16_t)ifs[i].ifnum, 0, 0);  /* SET_IDLE 0 */
-    k = &kbds[nkbd + i];
+    if (ifs[i].kind != HUB)             /* boot protocol, report on change only */
+    {
+      control(d, 0x21, 0x0b, 0, (uint16_t)ifs[i].ifnum, 0);
+      control(d, 0x21, 0x0a, 0, (uint16_t)ifs[i].ifnum, 0);
+    }
+    k = &kbds[nkbd];
     memset(k, 0, sizeof(*k));
     k->hc = h;
+    k->dev = d;
     k->slot = slot;
-    k->mouse = ifs[i].mouse;
+    k->kind = ifs[i].kind;
     k->dci = (ifs[i].ep & 0xf) * 2 + 1;
-    if (!ring_init(&k->ring) || !(k->bufs = page_alloc()))
-      return;
+    if (!ring_init(&k->ring))
+      goto drop;
+    if (!(k->bufs = page_alloc()))
+    {
+      page_free(k->ring.phys);
+      goto drop;
+    }
+    nkbd++;
     if (k->dci > maxdci)
       maxdci = k->dci;
-    ctx(in, h, 0)[1] |= 1u << k->dci;
-    c = ctx(in, h, k->dci + 1);
-    c[0] = ep_interval((int)speed, (uint8_t)ifs[i].interval) << 16;
+    ctx(h->in, h, 0)[1] |= 1u << k->dci;
+    c = ctx(h->in, h, k->dci + 1);
+    c[0] = ep_interval(speed, (uint8_t)ifs[i].interval) << 16;
     c[1] = 3u << 1 | 7u << 3 | (uint32_t)ifs[i].mps << 16;   /* CErr 3, interrupt IN */
     c[2] = k->ring.phys | 1;
     c[4] = 8 | (uint32_t)ifs[i].mps << 16;
   }
-  c = ctx(in, h, 1);
-  c[0] = speed << 20 | (uint32_t)maxdci << 27;
-  c[1] = port << 16;
-  if ((cc = command(h, in, TRB_CONFIG_EP << 10 | (uint32_t)slot << 24)) != CC_SUCCESS)
+  slot_ctx(d, ctx(h->in, h, 1), maxdci);
+  if ((cc = command(h, h->in, TRB_CONFIG_EP << 10 | (uint32_t)slot << 24)) != CC_SUCCESS)
   {
-    kprintf("xhci: port %u: configure endpoint failed (%d)\n", port, cc);
-    return;
+    kprintf("xhci: port %s: configure endpoint failed (%d)\n", where(d), cc);
+    goto drop;
   }
-  for (i = 0; i < nif; i++)
+  for (i = 0; i < nkbd; i++)
   {
-    k = &kbds[nkbd + i];
+    k = &kbds[i];
+    if (k->dev != d)
+      continue;
     for (off = 0; off < NBUF; off++)
-      ring_push(&k->ring, k->bufs + off * 64, 0, 8, TRB_NORMAL << 10 | 1 << 5 | 1 << 2);
+      kbd_queue(k, k->bufs + off * 64);
     h->db[slot] = (uint32_t)k->dci;
-    kprintf("xhci: port %u: %s (speed %u, slot %d)\n", port, k->mouse ? "mouse" : "keyboard",
-            speed, slot);
+    if (hub)
+      kprintf("xhci: port %s: hub, %u ports (speed %u, slot %d)\n", where(d), d->hub_ports,
+              speed, slot);
+    else
+      kprintf("xhci: port %s: %s (speed %u, slot %d)\n", where(d),
+              k->kind == MOUSE ? "mouse" : "keyboard", speed, slot);
   }
-  nkbd += nif;
-  page_free(in);
-  page_free(buf);
+  if (hub)
+  {
+    for (i = 1; i <= (int)d->hub_ports; i++)
+      control(d, 0x23, 3, 8, (uint16_t)i, 0);           /* PORT_POWER */
+    udelay(settle * 1000);
+    hub_scan(d, 0);
+  }
+  return;
+
+drop:
+  remove_device(d);
+}
+
+/* ---------------------------------------------------------------- */
+/* ports                                                            */
+
+/* something is connected to a hub's port: reset it, see what it is */
+static void hub_port(struct dev *d, uint32_t port)
+{
+  uint8_t *b = pool_ptr(d->hc->buf);
+  uint32_t st = 0;
+  int i;
+
+  if (control(d, 0x23, 3, 4, (uint16_t)port, 0))        /* PORT_RESET */
+    return;
+  for (i = 0; i < 50; i++)
+  {
+    udelay(10000);
+    if (control(d, 0xa3, 0, 0, (uint16_t)port, 4))
+      return;
+    st = b[0] | b[1] << 8;
+    if (!(st & 0x10) && (b[2] & 0x10))
+      break;
+  }
+  control(d, 0x23, 1, 20, (uint16_t)port, 0);           /* clear C_PORT_RESET */
+  if (!(st & 1) || !(st & 2))
+    return;                             /* gone, or not enabled */
+  udelay(20000);                        /* reset recovery */
+  new_device(d->hc, (int)(d - devs), port, st & 0x200 ? 2 : st & 0x400 ? 3 : 1);
+}
+
+/* look at every port of a hub: devices that went, devices that came */
+static void hub_scan(struct dev *d, int settle)
+{
+  uint8_t *b = pool_ptr(d->hc->buf);
+  uint32_t port, st, ch;
+  struct dev *c;
+  int i;
+
+  for (port = 1; port <= d->hub_ports; port++)
+  {
+    if (control(d, 0xa3, 0, 0, (uint16_t)port, 4))      /* GET_STATUS */
+      continue;
+    st = b[0] | b[1] << 8;
+    ch = b[2] | b[3] << 8;
+    for (i = 0; i < 5; i++)             /* clear C_PORT_CONNECTION .. C_PORT_RESET */
+      if (ch & 1u << i)
+        control(d, 0x23, 1, (uint16_t)(16 + i), (uint16_t)port, 0);
+    c = child(d->hc, (int)(d - devs), port);
+    if (c && ((ch & 1) || !(st & 1)))
+    {
+      kprintf("xhci: port %s: device removed\n", where(c));
+      remove_device(c);
+      c = 0;
+    }
+    if (!(st & 1) || c)
+      continue;
+    if (settle)
+    {
+      udelay(100000);                   /* the plug's contacts */
+      if (control(d, 0xa3, 0, 0, (uint16_t)port, 4) || !(b[0] & 1))
+        continue;
+      if (b[2] & 1)
+        control(d, 0x23, 1, 16, (uint16_t)port, 0);
+    }
+    hub_port(d, port);
+  }
+}
+
+static void root_port(struct hc *h, uint32_t port, int settle)
+{
+  uint32_t ps;
+
+  if (settle)
+    udelay(100000);
+  ps = r32(h->op, OP_PORTSC(port));
+  w32(h->op, OP_PORTSC(port), (ps & PORT_KEEP) | (ps & PORT_CHANGES));
+  if (!(ps & PORT_CCS))
+    return;
+  if (!(ps & PORT_PED))                 /* USB 2 ports need a reset */
+  {
+    w32(h->op, OP_PORTSC(port), (ps & PORT_KEEP) | PORT_PR);
+    if (!wait32(h->op, OP_PORTSC(port), PORT_PRC, PORT_PRC, 500))
+      return;
+    ps = r32(h->op, OP_PORTSC(port));
+    w32(h->op, OP_PORTSC(port), (ps & PORT_KEEP) | (ps & PORT_CHANGES));
+    udelay(20000);                      /* reset recovery */
+    ps = r32(h->op, OP_PORTSC(port));
+    if (!(ps & PORT_PED))
+      return;
+  }
+  new_device(h, -1, port, (ps >> 10) & 0xf);
+}
+
+/* the root ports: devices that went, devices that came */
+static void root_scan(struct hc *h)
+{
+  uint32_t port, ps;
+  struct dev *c;
+
+  for (port = 1; port <= h->ports; port++)
+  {
+    ps = r32(h->op, OP_PORTSC(port));
+    if (ps == 0xffffffffu)
+      return;                           /* the controller is gone */
+    if (ps & PORT_CHANGES)
+      w32(h->op, OP_PORTSC(port), (ps & PORT_KEEP) | (ps & PORT_CHANGES));
+    c = child(h, -1, port);
+    if (c && ((ps & PORT_CSC) || !(ps & PORT_CCS)))
+    {
+      kprintf("xhci: port %s: device removed\n", where(c));
+      remove_device(c);
+      c = 0;
+    }
+    if ((ps & PORT_CCS) && (ps & PORT_CSC) && !c)
+      root_port(h, port, 1);
+  }
+}
+
+/* timer tick, INT 16h: reports; ports that changed; endpoints that stopped */
+void xhci_poll(void)
+{
+  static int busy;
+  static uint32_t calls;
+  int i;
+
+  if (busy)
+    return;
+  busy = 1;
+  calls++;
+  for (i = 0; i < nhc; i++)
+  {
+    struct hc *h = &hcs[i];
+    events(h);
+    if (h->port_change || !(calls & 63))
+    {
+      h->port_change = 0;
+      root_scan(h);
+    }
+  }
+  for (i = 0; i < MAX_DEV; i++)
+    if (devs[i].slot && devs[i].changed)
+    {
+      devs[i].changed = 0;
+      hub_scan(&devs[i], 1);
+    }
+  for (i = 0; i < nkbd; i++)
+  {
+    struct kbd *k = &kbds[i];
+    int n;
+
+    if (!k->halted)
+      continue;
+    if (k->errors > 3)                  /* it will not: until the device is plugged in again */
+    {
+      if (k->errors == 4)
+        kprintf("xhci: port %s: endpoint %d fails, given up\n", where(k->dev), k->dci);
+      k->errors = 5;
+      continue;
+    }
+    if (!ep_restart(k->dev, k->dci, &k->ring))
+    {
+      k->errors++;
+      continue;
+    }
+    k->halted = 0;
+    k->next = 0;
+    for (n = 0; n < NBUF; n++)
+      kbd_queue(k, k->bufs + n * 64);
+    k->hc->db[k->slot] = (uint32_t)k->dci;
+  }
+  busy = 0;
 }
 
 /* ---------------------------------------------------------------- */
@@ -526,7 +886,8 @@ static void found(int bus, int dev, int fn)
   w32(h->op, OP_CONFIG, h->slots);
 
   /* device context array (+ scratchpad buffers), command and event ring */
-  if (!(h->dcbaa = page_alloc()) || !ring_init(&h->cmd) || !(h->ev_phys = page_alloc()))
+  if (!(h->dcbaa = page_alloc()) || !ring_init(&h->cmd) || !(h->ev_phys = page_alloc()) ||
+      !(h->in = page_alloc()) || !(h->buf = page_alloc()))
     return;
   dcbaa = pool_ptr(h->dcbaa);
   hcs2 = r32(cap, CAP_HCS2);
@@ -566,7 +927,9 @@ static void found(int bus, int dev, int fn)
   }
   udelay(200000);
   for (i = 1; i <= h->ports; i++)
-    port_device(h, i);
+    root_port(h, i, 0);
+  events(h);
+  h->port_change = 0;
 }
 
 void xhci_init(void)

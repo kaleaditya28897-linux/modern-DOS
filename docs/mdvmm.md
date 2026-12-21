@@ -319,15 +319,24 @@ The core then sets up a PC (`bios.c`):
   INT 15h AH=4Fh hook, Ctrl+Alt+Del reboots.
 - USB keyboards (`xhci.c`, `usbkbd.c`), like a BIOS's legacy USB
   support: each xHCI controller (class 0C:03:30) is taken from the
-  firmware (legacy support handoff) and reset; devices on root ports are
-  addressed and the first HID boot keyboard interface gets eight queued
-  interrupt transfers. The event ring is polled on every timer tick and
+  firmware (legacy support handoff) and reset; devices on root ports and
+  behind hubs are addressed and the first HID boot keyboard interface gets
+  eight queued interrupt transfers. Machines without xHCI (older Macs) get
+  the same from `uhci.c`, their EHCI controllers left to the UHCI
+  companions. The event ring is polled on every timer tick and
   INT 16h call. Report changes become scancode set 1 make/break codes,
   which reach the focused session as a virtual IRQ1 with the byte at
   port 60h (`vm_key`), so INT 09h hooks see them as PS/2 keys and the
   session hotkeys work. The last key held repeats after 500 ms, about
   9 per second. (by the clock, not by timer ticks: every session has
-  its ticks, and missed ones come in a burst). Not yet: hubs, hotplug, keyboard LEDs.
+  its ticks, and missed ones come in a burst). Devices may be pulled
+  and plugged in while the machine runs (a root port's change event on
+  xHCI, a look at the UHCI root ports every few seconds, a hub's status
+  change endpoint); setting up a new device stops the machine for a few
+  tenths of a second. A USB 3 hub is used through its USB 2 half; low and
+  full speed devices behind a high speed hub go through its transaction
+  translator (not seen in a test: QEMU has no such hub). Not yet:
+  keyboard LEDs.
 - USB mice (HID boot protocol) feed an INT 33h mouse driver
   (`mouse.c`); `MDVMM` installs it after DOS has started (DOS resets
   INT 33h). See `docs/gui.md`.
@@ -349,8 +358,8 @@ BIOS does, and loads the kernel.
 - Reprogramming the PIC vector base from DOS is not virtualized.
 - A20 is always enabled (programs relying on 1 MB wraparound need LOADFIX).
 - UEFI boot: the boot floppy is a RAM copy of the image (writes are
-  lost; hard disks are real); USB keyboards only on root ports (no
-  hubs, no hotplug), no USB mice; of the VGA modes text, mode 13h (320x200, 256
+  lost; hard disks are real); USB keyboards and mice in boot protocol
+  only, no keyboard LEDs; of the VGA modes text, mode 13h (320x200, 256
   colours), the VESA modes of 256 and more colours up to 1024x768, mode 13h's unchained relatives ("mode X": four planes, page
   flipping, 320x240, 360 pixels wide) and the 16 colour modes 0Dh, 0Eh, 10h and 12h (up to
   640x480; palette registers of the attribute controller, BIOS pixels and
