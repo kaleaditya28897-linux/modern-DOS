@@ -78,6 +78,31 @@ int map_page(uint32_t lin, uint32_t phys, uint32_t flags)
   return 1;
 }
 
+/* The page flag for write combining (0 if the processor has none): for a
+   framebuffer. Firmware does not always mark one so, and then every
+   pixel written goes to the card on its own - drawing a screen takes
+   tenths of a second. The page attribute table's second entry (flag PWT
+   alone, "write through", which nothing here uses) is made to mean it. */
+uint32_t page_wc(void)
+{
+  static int done;
+  uint32_t a, b, c, d, lo, hi;
+
+  if (!done)
+  {
+    done = 1;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1));
+    if ((d & (1u << 16)) && (d & (1u << 5)))            /* PAT, MSRs */
+    {
+      __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0x277));
+      lo = (lo & ~0xff00u) | 0x0100;                    /* entry 1: write combining */
+      __asm__ volatile("wrmsr" :: "a"(lo), "d"(hi), "c"(0x277));
+      done = 2;
+    }
+  }
+  return done == 2 ? 8 : 0;
+}
+
 /* map 4MB at lin (4MB aligned, unused) with a PSE-36 large page: the PDE
    holds physical address bits 32-39. flags: 3 supervisor, 7 user, 0x18
    uncached. A page table left there with nothing in it is given back.

@@ -821,7 +821,8 @@ static void api_physmap(struct frame *f)
       uint32_t ext = vga_lfb_phys(first + off);
       if (!ext && boot.boot_type == BOOT_UEFI)
         ext = ext_phys(first + off);
-      if (!map_page(cl.next_phys + off, ext ? ext : first + off, ext ? 7 : 0x17))  /* PCD */
+      uint32_t fbf = ext ? 0 : fb_page_flags(first + off);
+      if (!map_page(cl.next_phys + off, ext ? ext : first + off, ext ? 7 : fbf ? fbf : 0x17))  /* PCD */
         return api_error(f, ERR_PHYSICAL);
     }
     lin = cl.next_phys + (phys & 0xfff);

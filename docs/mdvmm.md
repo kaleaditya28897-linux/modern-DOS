@@ -276,7 +276,11 @@ The core then sets up a PC (`bios.c`):
   counter ticks a millisecond) is then set by the HPET as well.
 - INT 10h: text mode 3 on RAM at B8000h. `fbcon.c` draws changed cells
   and the cursor on the framebuffer every timer tick, with the 8x16 font
-  scaled up to 2x. Teletype output is mirrored to COM1 when a UART exists.
+  scaled up to 4x (2560x1600 of a larger screen). The framebuffer is
+  mapped write combining (page attribute table), for the monitor and for
+  programs: firmware does not always mark it so, and drawing is then
+  slow. GOP modes named by bit masks are taken when they are one of the
+  two usual 32 bit layouts. Teletype output is mirrored to COM1 when a UART exists.
   VBE 3.0. Mode 141h is the GOP framebuffer as it is, 32 bpp linear; the
   console stops drawing while it is set (see `docs/gui.md`). The modes
   of 256 colours 100h (640x400), 101h (640x480), 103h (800x600) and 105h

@@ -60,6 +60,13 @@ uint32_t fb_lfb(void)
   return fb_high ? FB_SEEN + (boot.fb_phys & 0x3fffff) : boot.fb_phys;
 }
 
+/* DPMI 0800h, a page of a framebuffer below 4GB: write combining */
+uint32_t fb_page_flags(uint32_t phys)
+{
+  return fb_mem && !fb_high && phys >= boot.fb_phys && phys - boot.fb_phys < boot.fb_size ?
+         7 | page_wc() : 0;
+}
+
 /* DPMI 0800h: if phys is in a framebuffer above 4GB, map all of it with
    large pages at the next 4MB boundary from *next on (below end).
    0: not there; 1: *lin is the address asked for; -1: no room */
@@ -74,7 +81,7 @@ int fb_user_map(uint32_t phys, uint32_t size, uint32_t *next, uint32_t end, uint
   if (start < *next || start + span > end || start + span < start)
     return -1;
   for (p = 0; p < span; p += 0x400000)
-    if (!map_large(start + p, (fb_phys64() & ~0x3fffffull) + p, 7))
+    if (!map_large(start + p, (fb_phys64() & ~0x3fffffull) + p, 7 | page_wc()))
     {
       while (p)
         unmap_page(start + (p -= 0x400000));
@@ -103,7 +110,7 @@ void fbcon_init(void)
     uint32_t span = (boot.fb_phys & 0x3fffff) + boot.fb_size;
 
     for (i = 0; i < span; i += 0x400000)
-      if (!map_large(FB_VIRT + i, at + i, 3))
+      if (!map_large(FB_VIRT + i, at + i, 3 | page_wc()))
       {
         kprintf("fbcon: the framebuffer at %02x%08x is out of this processor's reach\n",
                 boot.fb_phys_hi, boot.fb_phys);
@@ -117,7 +124,7 @@ void fbcon_init(void)
   {
     pages = (boot.fb_size + 4095) / 4096;
     for (i = 0; i < pages; i++)
-      if (!map_page(FB_VIRT + i * 4096, boot.fb_phys + i * 4096, 3))
+      if (!map_page(FB_VIRT + i * 4096, boot.fb_phys + i * 4096, 3 | page_wc()))
         return;
     fb = (uint32_t *)FB_VIRT;
   }
@@ -126,8 +133,8 @@ void fbcon_init(void)
   scale = boot.fb_width / (COLS * 8);
   if (boot.fb_height / (ROWS * 16) < scale)
     scale = boot.fb_height / (ROWS * 16);
-  if (scale > 2)
-    scale = 2;
+  if (scale > 4)                        /* 2560x1600 of a larger screen */
+    scale = 4;
   x0 = (boot.fb_width - COLS * 8 * scale) / 2;
   y0 = (boot.fb_height - ROWS * 16 * scale) / 2;
   for (i = 0; i < 16; i++)

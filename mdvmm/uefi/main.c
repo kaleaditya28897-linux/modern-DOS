@@ -459,6 +459,7 @@ static void find_framebuffer(struct bootinfo *bi, int probe_test, int high_test)
   EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info;
   uint32_t pitch = 0;
   uint64_t base = 0;
+  int fmt;
 
   if (!bs->LocateProtocol(&gop_guid, 0, (void **)&p_gop) && p_gop->Mode)
   {
@@ -470,9 +471,15 @@ static void find_framebuffer(struct bootinfo *bi, int probe_test, int high_test)
       fb_probe(info->HorizontalResolution, info->VerticalResolution, &base, &pitch, 1);
     /* above 4GB (usual with "above 4G decoding" and on newer Intel
        graphics) the core maps it with large pages, up to 1024 GB */
+    /* some firmware names the usual formats by their bit masks */
+    fmt = info->PixelFormat;
+    if (fmt == PixelBitMask && info->GreenMask == 0xff00 &&
+        (info->RedMask | info->BlueMask) == 0xff00ff && (info->RedMask == 0xff || info->BlueMask == 0xff))
+      fmt = info->RedMask == 0xff ? PixelRedGreenBlueReserved8BitPerColor
+                                  : PixelBlueGreenRedReserved8BitPerColor;
     if (gop->Mode->FrameBufferBase + gop->Mode->FrameBufferSize > 0x10000000000ull ||
-        (info->PixelFormat != PixelRedGreenBlueReserved8BitPerColor &&
-         info->PixelFormat != PixelBlueGreenRedReserved8BitPerColor))
+        (fmt != PixelRedGreenBlueReserved8BitPerColor &&
+         fmt != PixelBlueGreenRedReserved8BitPerColor))
     {
       print(u"MDVMM: framebuffer above 1024 GB or not 32 bpp, not used\r\n");
       return;
@@ -483,7 +490,7 @@ static void find_framebuffer(struct bootinfo *bi, int probe_test, int high_test)
     bi->fb_width = info->HorizontalResolution;
     bi->fb_height = info->VerticalResolution;
     bi->fb_pitch = info->PixelsPerScanLine;
-    bi->fb_format = info->PixelFormat == PixelRedGreenBlueReserved8BitPerColor ? FB_RGBX : FB_BGRX;
+    bi->fb_format = fmt == PixelRedGreenBlueReserved8BitPerColor ? FB_RGBX : FB_BGRX;
     if (high_test)
     {
       /* no machine in a test has its framebuffer above 4GB: memory up

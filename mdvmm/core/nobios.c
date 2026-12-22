@@ -126,3 +126,9 @@ uint32_t hpet_tsc_per_ms(void)
 {
   return 0;
 }
+
+uint32_t fb_page_flags(uint32_t phys)
+{
+  (void)phys;
+  return 0;
+}

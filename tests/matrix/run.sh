@@ -163,8 +163,8 @@ machine "UEFI: i440FX, 1 GB, stick on UHCI, i82559 (eepro100)" A \
   -machine pc -cpu Nehalem -m 1024 -bios "$OVMF" $STICK -device piix3-usb-uhci -device usb-storage,drive=stick \
   -nic $NET,model=i82559er
 stick
-machine "UEFI: q35, 2 GB, NVMe disk, USB keyboard and mouse, e1000, display 1920x1080" A \
-  -machine q35 -cpu max -m 2048 -bios "$OVMF" -vga none -device VGA,xres=1920,yres=1080 $STICK -device qemu-xhci \
+machine "UEFI: q35, 2 GB, NVMe disk, USB keyboard and mouse, e1000, display 2560x1600" A \
+  -machine q35 -cpu max -m 2048 -bios "$OVMF" -vga none -device VGA,xres=2560,yres=1600,vgamem_mb=32 $STICK -device qemu-xhci \
   -device usb-storage,drive=stick -device usb-kbd -device usb-mouse \
   -drive id=nv,file=hd.img,format=raw,if=none -device nvme,drive=nv,serial=matrix1 -nic $NET,model=e1000
 machine "UEFI: q35, 512 MB, from CD, e1000, display 800x600" A \
