@@ -819,6 +819,7 @@ static void int16(struct frame *f)
 
   xhci_poll();                          /* a key may be waiting */
   uhci_poll();
+  ehci_poll();
   switch (AH(f))
   {
     case 0x00:
@@ -1485,6 +1486,7 @@ int bios_bp(struct frame *f, uint16_t ip)
     }
     xhci_poll();                        /* USB keyboards */
     uhci_poll();
+    ehci_poll();
     /* a trial boot that nobody confirms within ten minutes: back to the
        installed system */
     if ((boot.flags & BOOTF_TRIAL) && !trial_confirmed)
@@ -1651,6 +1653,7 @@ void bios_init(void)
   ahci_init();
   nvme_init();
   xhci_init();
+  ehci_init();
   uhci_init();
   BDA8(0x75) = (uint8_t)nhd;            /* number of hard disks */
   if (nhd)

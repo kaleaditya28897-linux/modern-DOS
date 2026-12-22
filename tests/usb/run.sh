@@ -134,6 +134,13 @@ run "xHCI, hubs" "xhci: port [0-9]*: hub, 8 ports|xhci: port [0-9]*\.4: hub, 8 p
   -drive file=esp.img,format=raw,if=ide \
   -device qemu-xhci,id=x -device usb-hub,bus=x.0,port=1 -device usb-hub,bus=x.0,port=1.4 \
   -device usb-kbd,bus=x.0,port=1.4.2 -device usb-mouse,bus=x.0,port=1.4.3
+run "EHCI alone (no companions)" "ehci: controller 0 at .* no companions|ehci: controller 0 port 01: keyboard|ehci: controller 0 port 02: mouse" \
+  -drive file=esp.img,format=raw,if=ide \
+  -device usb-ehci,id=e -device usb-kbd,bus=e.0,port=1 -device usb-mouse,bus=e.0,port=2
+PLUG="device_del k;device_add usb-kbd,bus=e.0,port=4,id=k2;device_del k2;device_add usb-kbd,bus=e.0,port=4,id=k3" \
+run "EHCI alone, keyboard pulled and plugged in again" "ehci: controller 0 port 01: device removed|ehci: controller 0 port 04: device removed|ehci: controller 0 port 04: keyboard" \
+  -drive file=esp.img,format=raw,if=ide \
+  -device usb-ehci,id=e -device usb-kbd,bus=e.0,port=1,id=k
 PLUG="device_add usb-kbd,bus=x.0,port=2.3,id=k" \
 run "xHCI, keyboard plugged into a hub later" "xhci: port [0-9]*: hub, 8 ports|xhci: port [0-9]*\.3: keyboard" \
   -drive file=esp.img,format=raw,if=ide \

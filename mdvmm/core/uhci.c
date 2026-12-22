@@ -4,11 +4,11 @@
  * USB 1.1 host controller, polled. It serves HID boot keyboards and mice
  * on its root ports and behind hubs.
  *
- * USB 2.0 ports belong to an EHCI controller with UHCI "companions". There
- * is no EHCI driver here; instead the EHCI controllers are taken from the
- * firmware and left unconfigured, which routes every port to its
- * companion. High speed devices (a USB 2.0 hub, as in Apple keyboards)
- * then work at full speed, and hubs need no transaction translators.
+ * USB 2.0 ports belong to an EHCI controller with UHCI "companions". Such
+ * EHCI controllers are taken from the firmware and left unconfigured
+ * (ehci.c), which routes every port to its companion. High speed devices
+ * (a USB 2.0 hub, as in Apple keyboards) then work at full speed, and hubs
+ * need no transaction translators.
  *
  * Schedule: every frame runs the interrupt queue heads (one per HID
  * endpoint, a ring of transfer descriptors each) and then the control
@@ -571,46 +571,9 @@ static void uhci_found(int bus, int dev, int fn)
     root_port(h, i, nhc - 1);
 }
 
-/* EHCI: take it from the firmware, stop it, leave it unconfigured: all
-   ports then belong to the UHCI companions */
-static void ehci_found(int bus, int dev, int fn)
-{
-  volatile uint8_t *cap, *op;
-  uint32_t hcc, eecp;
-  int i;
-
-  pci_enable(bus, dev, fn);
-  cap = mmio_map(pci_bar(bus, dev, fn, 0x10), 0x400);
-  if (!cap)
-    return;
-  hcc = *(volatile uint32_t *)(cap + 8);
-  for (eecp = (hcc >> 8) & 0xff; eecp >= 0x40; eecp = (pci_read32(bus, dev, fn, (int)eecp) >> 8) & 0xff)
-  {
-    uint32_t v = pci_read32(bus, dev, fn, (int)eecp);
-    if ((v & 0xff) != 1)
-      continue;                         /* not the legacy support capability */
-    pci_write32(bus, dev, fn, (int)eecp, v | 1u << 24);          /* OS owns it */
-    for (i = 0; i < 100 && (pci_read32(bus, dev, fn, (int)eecp) & (1u << 16)); i++)
-      mdelay(10);
-    pci_write32(bus, dev, fn, (int)eecp + 4, 0);                  /* no SMIs */
-    break;
-  }
-  op = cap + cap[0];
-  *(volatile uint32_t *)(op + 0x00) &= ~1u;                       /* stop */
-  for (i = 0; i < 50 && !(*(volatile uint32_t *)(op + 0x04) & 0x1000); i++)
-    mdelay(1);
-  *(volatile uint32_t *)(op + 0x00) = 2;                          /* reset */
-  for (i = 0; i < 100 && (*(volatile uint32_t *)(op + 0x00) & 2); i++)
-    mdelay(1);
-  *(volatile uint32_t *)(op + 0x08) = 0;                          /* no interrupts */
-  *(volatile uint32_t *)(op + 0x40) = 0;                          /* CONFIGFLAG: companions */
-  kprintf("ehci: controller at %02x:%02x.%x left to its UHCI companions\n", bus, dev, fn);
-}
-
 void uhci_init(void)
 {
-  pci_scan(0x0c0320, ehci_found);
-  mdelay(100);
+  mdelay(100);                          /* ports come over from EHCI (ehci.c, before this) */
   pci_scan(0x0c0300, uhci_found);
 }
 

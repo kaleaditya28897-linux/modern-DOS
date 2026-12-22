@@ -334,7 +334,11 @@ The core then sets up a PC (`bios.c`):
   behind hubs are addressed and the first HID boot keyboard interface gets
   eight queued interrupt transfers. Machines without xHCI (older Macs) get
   the same from `uhci.c`, their EHCI controllers left to the UHCI
-  companions. The event ring is polled on every timer tick and
+  companions. An EHCI controller without companions (Intel's 5 and 6
+  series chipsets, whose sockets are the ports of a built-in high speed
+  hub) is driven by `ehci.c`: high speed devices on its ports, any speed
+  behind hubs, low and full speed through the hub's transaction
+  translator. The event ring is polled on every timer tick and
   INT 16h call. Report changes become scancode set 1 make/break codes,
   which reach the focused session as a virtual IRQ1 with the byte at
   port 60h (`vm_key`), so INT 09h hooks see them as PS/2 keys and the
@@ -381,11 +385,11 @@ BIOS does, and loads the kernel.
   chip: their ticks stay at the rate set last, the counter does not move
   (DJGPP's `uclock()`; the SSH server takes its start-up randomness from
   the timer ticks there, and from RDRAND where the processor has it).
-- USB keyboards need an xHCI controller, or UHCI ones (also as an EHCI
-  controller's companions). On Intel's 7, 8 and 9 series chipsets the
-  shared ports are switched to xHCI. An EHCI controller alone (Intel 5 and
-  6 series with their built-in hubs, 2009-2011; boards with OHCI) has no
-  driver: such machines need a PS/2 keyboard.
+- USB keyboards need an xHCI, EHCI or UHCI controller (boards with OHCI
+  need a PS/2 keyboard). On Intel's 7, 8 and 9 series chipsets the shared
+  ports are switched to xHCI. A low or full speed device straight on a
+  port of an EHCI controller without companions is out of reach (such
+  machines have the built-in hub in between).
 - UEFI boot: the boot floppy is a RAM copy of the image (writes are
   lost; hard disks are real); USB keyboards and mice in boot protocol
   only, no keyboard LEDs; of the VGA modes text, mode 13h (320x200, 256

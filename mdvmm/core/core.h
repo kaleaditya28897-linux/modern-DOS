@@ -289,6 +289,8 @@ void nvme_init(void);
 /* xhci.c, usbkbd.c: USB keyboards */
 void xhci_init(void);
 void xhci_poll(void);
+void ehci_init(void);                   /* before uhci_init */
+void ehci_poll(void);
 void uhci_init(void);
 void uhci_poll(void);
 void usbkbd_report(const uint8_t *report);
