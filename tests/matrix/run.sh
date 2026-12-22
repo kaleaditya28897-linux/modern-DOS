@@ -37,6 +37,7 @@ PERSONAL="$WORK/personal" "$ROOT/release/build.sh" $VER > build.log 2>&1 || { ta
 ISO="$OUT/modernDOS-$VER.iso"
 BIOSIMG="$OUT/modernDOS-$VER-bios.img"
 head -c 300000 /dev/urandom > there.bin
+nasm -f bin -o pittest.com "$ROOT/tests/mdvmm/pittest.asm"
 
 fail=0
 ok() { echo "  ok   $1"; }
@@ -56,7 +57,7 @@ machine() {
   qemu-system-x86_64 -display none $ACCEL "$@" -debugcon file:debug.log \
     -monitor unix:mon.sock,server,nowait </dev/null > qemu.log 2>&1 &
   QPID=$!
-  for i in $(seq 1 200); do
+  for i in $(seq 1 ${MAXWAIT:-200}); do
     grep -aq "sshd: listening" debug.log 2>/dev/null && break
     kill -0 $QPID 2>/dev/null || break
     sleep 1
@@ -64,7 +65,26 @@ machine() {
   if ! grep -aq "sshd: listening" debug.log 2>/dev/null; then
     bad "$name: no SSH server"
     head -3 qemu.log | sed 's/^/       qemu: /'
-    grep -a "PANIC\|nic:\|ipxe:\|sshd\|bios: hard\|MDVMM core\|v86: \|fbcon" debug.log 2>/dev/null | tail -12 | sed 's/^/       /'
+    grep -a "PANIC\|nic:\|ipxe:\|sshd\|bios: hard\|MDVMM core\|v86: \|fbcon\|^timer:\|^clock:" debug.log 2>/dev/null | tail -14 | sed 's/^/       /'
+    [ -z "${KEEPLOG:-}" ] || cp debug.log "$ROOT/_output/matrix-debug.log"
+    python3 - <<'PY' 2>/dev/null | sed 's/^/       where: /' || true    # where it stands, and its code there
+import socket, time, re
+s = socket.socket(socket.AF_UNIX); s.connect("mon.sock"); time.sleep(0.3); s.recv(65536)
+seen = {}
+for i in range(40):
+    s.sendall(b"info registers\n"); time.sleep(0.05)
+    r = s.recv(65536).decode("latin1")
+    m = re.search(r"EIP=(\w+)", r); c = re.search(r"CS =(\w+) (\w+)", r); f = re.search(r"EFL=(\w+)", r)
+    if m:
+        k = (c.group(1), m.group(1), int(c.group(2), 16) + int(m.group(1), 16), int(f.group(1), 16) & 0x20000)
+        seen[k] = seen.get(k, 0) + 1
+for k, n in sorted(seen.items(), key=lambda x: -x[1])[:6]:
+    print("%2d times at %s:%s%s" % (n, k[0], k[1], " (V86)" if k[3] else ""))
+if seen:
+    at = min(k[2] for k in seen)
+    s.sendall(("x /48xb 0x%x\n" % max(at - 16, 0)).encode()); time.sleep(0.5)
+    print(s.recv(65536).decode("latin1").replace("\r", "").replace("(qemu) ", "").strip())
+PY
     python3 -c 'import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.connect("mon.sock"); s.sendall(("screendump %s\n" % sys.argv[1]).encode()); time.sleep(1)' \
       "$ROOT/_output/matrix-$(echo "$name" | tr -c 'a-zA-Z0-9\n' _).ppm" 2>/dev/null || true
     kill $QPID 2>/dev/null || true; wait $QPID 2>/dev/null || true
@@ -92,6 +112,15 @@ machine() {
     timeout 300 sftp -b batch -P $PORT "${OPTS[@]}" dos@127.0.0.1 > out.txt 2>&1 || true
     cmp -s there.bin back.bin && ok "$name: 300 KB there and back (sftp)" || { bad "$name: sftp"; tail -5 out.txt | sed 's/^/       /'; }
   fi
+  case "$name" in *8254*|*"4 processors"*)    # the timer chip as a DOS program uses it
+    printf 'put pittest.com /%s/PITTEST.COM\n' $drive > batch
+    timeout 60 sftp -b batch -P $PORT "${OPTS[@]}" dos@127.0.0.1 > out.txt 2>&1 || true
+    dos "$drive:\\PITTEST.COM" > out.txt || true
+    n=$(sed -n 's/^PITTEST: interrupts in a second: 0*\([0-9]*\).*/\1/p' out.txt)
+    if grep -aq "PITTEST: counter moves" out.txt && [ "${n:-0}" -ge 85 ] && [ "${n:-0}" -le 115 ]; then
+      ok "$name: the 8254's counter counts; set to 100 Hz it interrupts $n times a second"
+    else bad "$name: the 8254 as a program uses it"; head -5 out.txt | sed 's/^/       /'; fi ;;
+  esac
   if grep -a -A12 "PANIC\|v86: a program\|dpmi: .*ended" debug.log > out.txt; then bad "$name: the monitor's log"; head -16 out.txt | sed 's/^/       /'; else ok "$name: nothing bad in the monitor's log"; fi
   if [ $fail != $was ]; then  # what the monitor and the card say (Ctrl+Alt+F12)
     python3 - <<'PY' 2>/dev/null | sort | uniq -c | sort -rn | head -8 | sed 's/^/       where: /' || true
@@ -147,6 +176,10 @@ machine "UEFI: q35, 256 MB, the stick as a SATA disk, e1000, bochs display" A \
 stick
 machine "UEFI: q35, 6 GB, e1000, the framebuffer in memory (ramfb)" A \
   -machine q35 -cpu max -m 6144 -bios "$OVMF" -vga none -device ramfb $STICK -device qemu-xhci \
+  -device usb-storage,drive=stick -nic $NET,model=e1000
+stick
+machine "UEFI: q35, 1 GB, e1000, no 8254 (its clock stopped, as on newer machines)" A \
+  -machine q35,pit=off -cpu max -m 1024 -bios "$OVMF" $STICK -device qemu-xhci \
   -device usb-storage,drive=stick -nic $NET,model=e1000
 
 # ---- the BIOS edition

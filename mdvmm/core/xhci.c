@@ -839,6 +839,25 @@ static void handoff(volatile uint8_t *cap)
   }
 }
 
+/* Intel chipsets with an EHCI controller beside the xHCI one (7, 8 and 9
+   series, 2012-2015) start with the shared ports at the EHCI controller,
+   where a keyboard sits behind a hub this monitor has no driver for. The
+   ports the firmware allows are switched to this controller. */
+static void intel_ports(int bus, int dev, int fn)
+{
+  uint32_t id = pci_read32(bus, dev, fn, 0), usb3, usb2;
+
+  if (id != 0x1e318086 && id != 0x8c318086 && id != 0x9c318086 &&
+      id != 0x8cb18086 && id != 0x9cb18086)
+    return;
+  usb3 = pci_read32(bus, dev, fn, 0xdc);                /* USB3PRM: ports that may */
+  pci_write32(bus, dev, fn, 0xd8, usb3);                /* USB3_PSSEN: SuperSpeed on */
+  usb2 = pci_read32(bus, dev, fn, 0xd4);                /* XUSB2PRM */
+  pci_write32(bus, dev, fn, 0xd0, usb2);                /* XUSB2PR: USB 2 ports here */
+  kprintf("xhci: Intel chipset: ports switched from EHCI to xHCI (%x of %x)\n",
+          pci_read32(bus, dev, fn, 0xd0), usb2);
+}
+
 static void found(int bus, int dev, int fn)
 {
   uint64_t bar = pci_bar(bus, dev, fn, 0x10);
@@ -873,6 +892,7 @@ static void found(int bus, int dev, int fn)
           r32(cap, CAP_LENGTH) >> 16, h->ports);
 
   handoff(cap);
+  intel_ports(bus, dev, fn);
   w32(h->op, OP_USBCMD, r32(h->op, OP_USBCMD) & ~CMD_RS);
   if (!wait32(h->op, OP_USBSTS, STS_HCH, STS_HCH, 100))
     return;

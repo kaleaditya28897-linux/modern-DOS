@@ -392,6 +392,8 @@ static uint32_t io_in(uint16_t port, int size)
     return b;                   /* keystroke replayed by the session code */
   if (vga_port_in(port, size, &v))
     return v;                   /* the monitor's VGA (mode 13h on a UEFI boot) */
+  if (size == 1 && pit_port_in(port, &b))
+    return b;                   /* the HPET as the 8254 */
   v = size == 1 ? inb(port) : size == 2 ? inw(port) : inl(port);
 
   /* a scancode the monitor has taken from the keyboard controller waits
@@ -415,6 +417,8 @@ static void io_out(uint16_t port, int size, uint32_t v)
   if (port >= 0x3b0 && port <= 0x3df && vm_vga_blocked())
     return;                     /* not on the display: the hardware is not its */
   if (vga_port_out(port, size, v))
+    return;
+  if (size == 1 && pit_port_out(port, (uint8_t)v))
     return;
   switch (port)
   {

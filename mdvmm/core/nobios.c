@@ -108,3 +108,21 @@ int vga_fault(struct frame *f, uint32_t addr, int v86, int code32)
 void bios_program_end(void)
 {
 }
+
+/* the BIOS has the timer: no HPET in the 8254's place */
+int pit_port_in(uint16_t port, uint8_t *v)
+{
+  (void)port; (void)v;
+  return 0;
+}
+
+int pit_port_out(uint16_t port, uint8_t v)
+{
+  (void)port; (void)v;
+  return 0;
+}
+
+uint32_t hpet_tsc_per_ms(void)
+{
+  return 0;
+}

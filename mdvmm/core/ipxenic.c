@@ -119,7 +119,9 @@ void ipxenic_init(void)
     if (spin > 50 && spin < 4000000 && !(d >> 32))
       tsc_per_ms = (uint32_t)d / 50;
   }
-  if (!tsc_per_ms && pit_wait(1) && pit_wait(2))        /* else: two timer ticks, 109.85 ms */
+  if (!tsc_per_ms)                      /* that 8254 stands (newer machines): the HPET */
+    tsc_per_ms = hpet_tsc_per_ms();
+  if (!tsc_per_ms && pit_wait(1) && (tsc_start = rdtsc(), pit_wait(2)))   /* else: two timer ticks, 109.85 ms */
   {
     uint64_t d = rdtsc() - tsc_start;
     uint32_t q, r;

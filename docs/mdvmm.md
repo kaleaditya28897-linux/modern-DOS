@@ -267,6 +267,13 @@ The core then sets up a PC (`bios.c`):
   for the user's 60h-66h and 79h: programs call INT 33h and others without
   looking), BIOS data area (conventional memory size from the UEFI memory
   map), PIT at 18.2 Hz, PIC masks.
+- The timer (`apic.c`): the 8254 on IRQ0 of the PICs, their interrupt
+  passed through the local APIC, I/O APIC entries masked. Newer machines
+  stop the 8254's clock when they start without a BIOS: if no tick comes,
+  the HPET's first timer takes its place (legacy replacement mode puts it
+  on IRQ0), and ports 40h and 43h of V86 programs are an 8254 made of it:
+  setting the rate and reading the counter work. The clock (time stamp
+  counter ticks a millisecond) is then set by the HPET as well.
 - INT 10h: text mode 3 on RAM at B8000h. `fbcon.c` draws changed cells
   and the cursor on the framebuffer every timer tick, with the 8x16 font
   scaled up to 2x. Teletype output is mirrored to COM1 when a UART exists.
@@ -357,6 +364,16 @@ BIOS does, and loads the kernel.
   VCPI) stop the machine with a monitor panic. VCPI is not planned.
 - Reprogramming the PIC vector base from DOS is not virtualized.
 - A20 is always enabled (programs relying on 1 MB wraparound need LOADFIX).
+- On a machine whose 8254 stands (see above) protected mode programs
+  that set the timer's rate or read its counter themselves reach the dead
+  chip: their ticks stay at the rate set last, the counter does not move
+  (DJGPP's `uclock()`; the SSH server takes its start-up randomness from
+  the timer ticks there, and from RDRAND where the processor has it).
+- USB keyboards need an xHCI controller, or UHCI ones (also as an EHCI
+  controller's companions). On Intel's 7, 8 and 9 series chipsets the
+  shared ports are switched to xHCI. An EHCI controller alone (Intel 5 and
+  6 series with their built-in hubs, 2009-2011; boards with OHCI) has no
+  driver: such machines need a PS/2 keyboard.
 - UEFI boot: the boot floppy is a RAM copy of the image (writes are
   lost; hard disks are real); USB keyboards and mice in boot protocol
   only, no keyboard LEDs; of the VGA modes text, mode 13h (320x200, 256
