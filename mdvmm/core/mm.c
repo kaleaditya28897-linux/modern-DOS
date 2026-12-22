@@ -78,22 +78,41 @@ int map_page(uint32_t lin, uint32_t phys, uint32_t flags)
   return 1;
 }
 
-/* map 4MB of device registers above 4GB at lin (4MB aligned, unused)
-   with a PSE-36 large page: the PDE holds physical address bits 32-39.
-   Uncached. 0 if the CPU cannot do it. */
-int map_large_mmio(uint32_t lin, uint64_t phys)
+/* map 4MB at lin (4MB aligned, unused) with a PSE-36 large page: the PDE
+   holds physical address bits 32-39. flags: 3 supervisor, 7 user, 0x18
+   uncached. A page table left there with nothing in it is given back.
+   0 if the CPU cannot do it. */
+int map_large(uint32_t lin, uint64_t phys, uint32_t flags)
 {
-  uint32_t a, b, c, d, cr4;
+  uint32_t a, b, c, d, cr4, i;
 
   __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1));
   if (!(d & (1u << 3)) || !(d & (1u << 17)) || phys >> 40 || (phys & 0x3fffff) ||
-      (lin & 0x3fffff) || (*pde(lin) & 1))
+      (lin & 0x3fffff))
     return 0;
+  if (*pde(lin) & 1)
+  {
+    if (*pde(lin) & 0x80)
+      return 0;
+    for (i = 0; i < 1024; i++)
+      if (pte(lin)[i])
+        return 0;
+    i = *pde(lin) & ~0xfffu;
+    *pde(lin) = 0;
+    invlpg((uint32_t)pte(lin));
+    page_free(i);
+  }
   __asm__ volatile("mov %%cr4,%0" : "=r"(cr4));
   __asm__ volatile("mov %0,%%cr4" :: "r"(cr4 | 0x10));         /* PSE */
-  *pde(lin) = (uint32_t)phys | ((uint32_t)(phys >> 32) & 0xff) << 13 | 0x9b;   /* PS PCD PWT RW P */
+  *pde(lin) = (uint32_t)phys | ((uint32_t)(phys >> 32) & 0xff) << 13 | 0x80 | flags;   /* PS */
   invlpg(lin);
   return 1;
+}
+
+/* device registers above 4GB: uncached */
+int map_large_mmio(uint32_t lin, uint64_t phys)
+{
+  return map_large(lin, phys, 0x1b);    /* PCD PWT RW P */
 }
 
 /* unmap a page, returns its physical address (0 if not mapped) */
@@ -103,6 +122,12 @@ uint32_t unmap_page(uint32_t lin)
 
   if (!(*pde(lin) & 1))
     return 0;
+  if (*pde(lin) & 0x80)                 /* a large page (map_large): all of it */
+  {
+    *pde(lin) = 0;
+    invlpg(lin);
+    return 0;
+  }
   e = *pte(lin);
   *pte(lin) = 0;
   invlpg(lin);

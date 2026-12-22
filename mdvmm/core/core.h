@@ -254,6 +254,10 @@ void pci_write32(int bus, int dev, int fn, int reg, uint32_t v);
 void pci_scan(uint32_t cls, void (*found)(int bus, int dev, int fn));
 void pci_enable(int bus, int dev, int fn);
 void *mmio_map(uint64_t phys, uint32_t size);
+int map_large(uint32_t lin, uint64_t phys, uint32_t flags);
+extern uint32_t *fb_mem;                        /* the framebuffer (fbcon.c) */
+uint32_t fb_lfb(void);                          /* its address as programs see it */
+int fb_user_map(uint32_t phys, uint32_t size, uint32_t *next, uint32_t end, uint32_t *lin);
 uint64_t pci_bar(int bus, int dev, int fn, int reg);
 void udelay(uint32_t us);
 

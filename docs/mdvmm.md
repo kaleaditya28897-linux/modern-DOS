@@ -372,8 +372,10 @@ BIOS does, and loads the kernel.
   touch it. Not: split screen, pixel panning, blinking, the monochrome modes, VESA modes of 16 colours and text, the
   VGA's fonts in memory (text in
   graphics modes uses the monitor's 8x16 font, cut to 14 and 8 lines);
-  the framebuffer must be below 4 GB
-  and 32 bpp RGB/BGR; no ISA DMA (no bounce buffer below 16 MB).
+  the framebuffer must be 32 bpp RGB/BGR; one above 4 GB (machines with
+  "above 4G decoding", newer Intel graphics) is mapped with large pages
+  (PSE-36, up to 1024 GB), and VBE mode 141h then names an address at
+  D0000000h that only DPMI function 0800h knows; no ISA DMA (no bounce buffer below 16 MB).
 - Sessions: graphics modes are not virtualized (a session that is not on
   the display waits when it sets one; a DPMI client's mode set through
   DPMI is not caught); DPMI clients are not protected from each other

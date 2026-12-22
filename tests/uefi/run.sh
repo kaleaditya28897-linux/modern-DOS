@@ -270,7 +270,8 @@ python3 -m http.server 8378 --bind 127.0.0.1 -d site > /dev/null 2>&1 &
 web_pid=$!
 (cd "$ROOT/tests/gui" && BROWSER=8378 PYTHONDONTWRITEBYTECODE=1 exec python3 deskdrive.py "$WORK/debug.log" "$WORK/mon.sock" "$WORK/desk.ppm") &
 desk_drv=$!
-timeout --foreground 300 qemu-system-x86_64 -m 256 -bios "$OVMF" \
+[ -n "$HIGHONLY" ] && : > debug.log && : > serial.log
+[ -n "$HIGHONLY" ] || timeout --foreground 300 qemu-system-x86_64 -m 256 -bios "$OVMF" \
   -drive file=esp.img,format=raw,if=ide -nic user,model=e1000 -display none \
   -device ahci,id=ahci -drive id=hd,file=hd.img,format=raw,if=none \
   -device ide-hd,drive=hd,bus=ahci.0 \
@@ -357,5 +358,51 @@ python3 "$ROOT/tests/gui/mousecheck.py" debug.log mouse.ppm || fail=1
 python3 "$ROOT/tests/gui/wmcheck.py" debug.log wm.ppm || fail=1
 PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/tests/gui/uicheck.py" debug.log ui.ppm || fail=1
 TERMINAL=1 BROWSER=8378 PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/tests/gui/deskcheck.py" debug.log desk.ppm || fail=1
-[ -n "$SHOTS" ] && cp ./*.ppm "$SHOTS"/ 2>/dev/null || true    # keep the screenshots
+
+# A framebuffer above 4GB, as machines with "above 4G decoding" and newer
+# Intel graphics have it: no display QEMU has is there, so the loader
+# takes memory at 5 GB for one (\MDOS\FBHIGH) and the pictures are read
+# from the machine's memory. The monitor's text screen and a program's
+# picture (VBE mode 141h through DPMI function 0800h) must be in it.
+echo "== a framebuffer above 4GB"
+cp boot.img boot2.img
+printf '@ECHO OFF\r\nA:\\GFXTEST.EXE\r\nDIR A:\\ /W\r\n' > auto2.bat    # the script below ends QEMU
+mdel -i boot2.img ::AUTOEXEC.BAT
+mcopy -i boot2.img auto2.bat ::AUTOEXEC.BAT
+cp esp.img esp2.img
+# OVMF without a flash keeps its variables in a file on the volume it
+# started from, and with that file there it does not start from it again
+mdel -i esp2.img ::/NvVars 2>/dev/null || true
+mdel -i esp2.img ::/MDOS/BOOT.IMG
+mcopy -i esp2.img boot2.img ::/MDOS/BOOT.IMG
+mcopy -i esp2.img diskrw ::/MDOS/FBHIGH
+rm -f mon.sock
+python3 "$ROOT/tests/gui/fbhighshot.py" high.log mon.sock gfxhigh.ppm texthigh.ppm &
+shot_high=$!
+timeout --foreground 200 qemu-system-x86_64 -machine q35 -m 6144 -bios "$OVMF" \
+  -drive file=esp2.img,format=raw,if=ide -net none -display none \
+  -debugcon file:high.log -serial file:high.serial -no-reboot -monitor unix:mon.sock,server,nowait </dev/null || true
+kill $shot_high 2>/dev/null || true
+if grep -aq "fbcon: [0-9]*x[0-9]* framebuffer at [1-9A-F][0-9A-F]\{8\}," high.log; then
+  echo "  ok   high framebuffer: $(grep -a '^fbcon: [0-9]' high.log | tr -d '\r')"
+else echo "  FAIL high framebuffer: it is not above 4GB"; grep -a "^fbcon" high.log | sed 's/^/       /'
+  tr -d '\r\000' < high.serial | sed 's/\x1b\[[0-9;=]*[A-Za-z]//g' | grep -av '^ *$' | tail -8 | cut -c1-150 | sed 's/^/       screen: /'
+  mtype -i esp2.img ::/MDOS/BOOTLOG.TXT 2>/dev/null | tr -d '\r' | grep -ai "framebuffer\|graphics" | sed 's/^/       /'; fail=1; fi
+if grep -a "GFXTEST: drawn" high.log | grep -aq "VBE mode 141, framebuffer d0"; then
+  echo "  ok   high framebuffer: a program is given an address it can ask for"
+else echo "  FAIL high framebuffer: $(grep -a 'GFXTEST' high.log | head -1)"; fail=1; fi
+if [ -s gfxhigh.ppm ] && python3 "$ROOT/tests/gui/gfxcheck.py" gfxhigh.ppm high.log; then :; else
+  echo "  FAIL high framebuffer: the program's picture"; fail=1; fi
+if [ -s texthigh.ppm ] && python3 - <<'PY'
+import sys
+d = open("texthigh.ppm", "rb").read()
+px = d[d.index(b"255\n") + 4:]
+lit = sum(1 for i in range(0, len(px), 3) if px[i] > 96 or px[i + 1] > 96 or px[i + 2] > 96)
+print("     text screen: %d bright pixels of %d" % (lit, len(px) // 3))
+sys.exit(0 if 200 < lit < len(px) // 6 else 1)
+PY
+then echo "  ok   high framebuffer: the text screen is back after the program"
+else echo "  FAIL high framebuffer: the text screen after the program"; fail=1; fi
+grep -aq "PANIC\|exception in monitor" high.log && { echo "  FAIL high framebuffer: monitor panic"; fail=1; }
+[ -n "$SHOTS" ] && cp ./*.ppm high.log "$SHOTS"/ 2>/dev/null || true    # keep the screenshots
 if [ $fail = 0 ]; then echo "UEFI TEST: success"; else echo "UEFI TEST: failure"; exit 1; fi

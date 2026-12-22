@@ -17,7 +17,7 @@
 #define BP_KBD         20       /* a session's keyboard interrupt handler returned */
 #define BP_TICK        21       /* a session's handler of a timer tick it was owed returned */
 #define BP_COUNT       22
-#define BOOTINFO_VERSION 5
+#define BOOTINFO_VERSION 6
 
 #define BOOT_DOS   0        /* started from DOS: real BIOS, DOS running */
 #define BOOT_UEFI  1        /* started from UEFI: no BIOS, core boots DOS */
@@ -62,6 +62,8 @@ struct bootinfo {
   uint32_t xms_size;        /* HMA first), physically contiguous */
   /* version 5 */
   uint32_t flags;           /* BOOTF_* */
+  /* version 6 */
+  uint32_t fb_phys_hi;      /* UEFI: bits 32-39 of the framebuffer's address */
 } __attribute__((packed));
 
 #endif

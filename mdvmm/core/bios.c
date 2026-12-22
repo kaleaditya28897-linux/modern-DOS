@@ -297,7 +297,7 @@ static void vbe_mode_info(struct frame *f)
   b[0x21] = 8; b[0x22] = 8;             /* green */
   b[0x23] = 8; b[0x24] = rgb ? 16 : 0;  /* blue */
   b[0x25] = 8; b[0x26] = 24;            /* reserved */
-  *(uint32_t *)(b + 0x28) = boot.fb_phys;
+  *(uint32_t *)(b + 0x28) = fb_lfb();
   *(uint16_t *)(b + 0x32) = (uint16_t)pitch;
   b[0x36] = 8; b[0x37] = rgb ? 0 : 16;
   b[0x38] = 8; b[0x39] = 8;

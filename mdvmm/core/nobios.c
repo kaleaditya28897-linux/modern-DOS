@@ -54,6 +54,12 @@ int vga_active(void)
   return 0;
 }
 
+int fb_user_map(uint32_t phys, uint32_t size, uint32_t *next, uint32_t end, uint32_t *lin)
+{
+  (void)phys; (void)size; (void)next; (void)end; (void)lin;
+  return 0;
+}
+
 uint32_t vga_lfb_phys(uint32_t a)
 {
   (void)a;

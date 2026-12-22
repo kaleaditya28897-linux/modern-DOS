@@ -144,6 +144,10 @@ stick
 machine "UEFI: q35, 256 MB, the stick as a SATA disk, e1000, bochs display" A \
   -machine q35 -m 256 -bios "$OVMF" -vga none -device bochs-display \
   -device ahci,id=ahci -drive id=sd,file=stick.img,format=raw,if=none -device ide-hd,drive=sd,bus=ahci.0 -nic $NET,model=e1000
+stick
+machine "UEFI: q35, 6 GB, e1000, the framebuffer in memory (ramfb)" A \
+  -machine q35 -cpu max -m 6144 -bios "$OVMF" -vga none -device ramfb $STICK -device qemu-xhci \
+  -device usb-storage,drive=stick -nic $NET,model=e1000
 
 # ---- the BIOS edition
 bios

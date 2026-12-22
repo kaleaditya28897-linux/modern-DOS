@@ -776,7 +776,7 @@ static inline uint32_t deep_pixel(const uint8_t *s, unsigned bpp)
    as they are in video memory */
 static void vesa_draw(void)
 {
-  uint32_t *fb = (uint32_t *)FB_VIRT, pitch = boot.fb_pitch, xs, x0, y0, x, y, k;
+  uint32_t *fb = fb_mem, pitch = boot.fb_pitch, xs, x0, y0, x, y, k;
   uint32_t w = W, h = H, px = vesa_px, bytes = W * vesa_px;
   unsigned bpp = vesa->bpp;
   int all = (pal_dirty && px == 1) || vesa_redraw;
@@ -824,7 +824,7 @@ static void vesa_draw(void)
    they are in memory */
 static void cga_draw(void)
 {
-  uint32_t *fb = (uint32_t *)FB_VIRT, pitch = boot.fb_pitch, ya = cga == 1 ? 2 : 1, xs, ys, x0, y0, x, y, k;
+  uint32_t *fb = fb_mem, pitch = boot.fb_pitch, ya = cga == 1 ? 2 : 1, xs, ys, x0, y0, x, y, k;
   uint32_t lut[4];
   int all = dirty || pal_dirty, i;
 
@@ -897,7 +897,7 @@ static void cga_select(uint8_t v)
 /* the picture onto the framebuffer (from the timer tick) */
 void vga_tick(void)
 {
-  uint32_t *fb = (uint32_t *)FB_VIRT, pitch = boot.fb_pitch, xs, ys, ya, x0, y0, x, y, k, now;
+  uint32_t *fb = fb_mem, pitch = boot.fb_pitch, xs, ys, ya, x0, y0, x, y, k, now;
   uint32_t w = W, h = H, start = 0, rowbytes = W / 8;
   const uint8_t *src = (const uint8_t *)VGA_LIN;
   uint32_t lut[16];

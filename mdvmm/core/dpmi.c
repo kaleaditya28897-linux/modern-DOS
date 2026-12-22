@@ -800,8 +800,15 @@ static void api_physmap(struct frame *f)
   uint32_t size = (uint32_t)SI(f) << 16 | DI(f);
   uint32_t lin, off, first = phys & ~0xfffu;
 
+  int fbm;
+
   if (phys + size <= 0x110000)
     lin = phys;                         /* below 1MB: identity */
+  else if ((fbm = fb_user_map(phys, size, &cl.next_phys, cl.phys_end, &lin)) != 0)
+  {
+    if (fbm < 0)                        /* a framebuffer above 4GB */
+      return api_error(f, ERR_LINEAR);
+  }
   else
   {
     size = ((phys & 0xfff) + size + 4095) & ~4095u;

@@ -22,6 +22,7 @@
 #define DISK_RW_FILE  u"\\MDOS\\DISKRW"  /* present: disks writable */
 #define BOOTWAIT_FILE u"\\MDOS\\BOOTWAIT" /* present: the core's log stays a while */
 #define FBPROBE_FILE  u"\\MDOS\\FBPROBE"  /* present: probe the framebuffer (tests) */
+#define FBHIGH_FILE   u"\\MDOS\\FBHIGH"   /* present: the picture goes to memory at 5 GB (tests) */
 #define NONET_FILE    u"\\MDOS\\NONET"    /* present: no network card drivers */
 #define LOG_FILE      u"\\MDOS\\BOOTLOG.TXT"
 
@@ -453,7 +454,7 @@ static int fb_probe(uint32_t w, uint32_t h, uint64_t *base, uint32_t *pitch, int
   return found;
 }
 
-static void find_framebuffer(struct bootinfo *bi, int probe_test)
+static void find_framebuffer(struct bootinfo *bi, int probe_test, int high_test)
 {
   EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info;
   uint32_t pitch = 0;
@@ -467,19 +468,34 @@ static void find_framebuffer(struct bootinfo *bi, int probe_test)
            info->VerticalResolution, info->PixelsPerScanLine);
     if (probe_test)                     /* tests: the probes must agree with GOP */
       fb_probe(info->HorizontalResolution, info->VerticalResolution, &base, &pitch, 1);
-    if (gop->Mode->FrameBufferBase + gop->Mode->FrameBufferSize > 0x100000000ull ||
+    /* above 4GB (usual with "above 4G decoding" and on newer Intel
+       graphics) the core maps it with large pages, up to 1024 GB */
+    if (gop->Mode->FrameBufferBase + gop->Mode->FrameBufferSize > 0x10000000000ull ||
         (info->PixelFormat != PixelRedGreenBlueReserved8BitPerColor &&
          info->PixelFormat != PixelBlueGreenRedReserved8BitPerColor))
     {
-      print(u"MDVMM: framebuffer above 4GB or not 32 bpp, not used\r\n");
+      print(u"MDVMM: framebuffer above 1024 GB or not 32 bpp, not used\r\n");
       return;
     }
     bi->fb_phys = (uint32_t)gop->Mode->FrameBufferBase;
+    bi->fb_phys_hi = (uint32_t)(gop->Mode->FrameBufferBase >> 32);
     bi->fb_size = (uint32_t)gop->Mode->FrameBufferSize;
     bi->fb_width = info->HorizontalResolution;
     bi->fb_height = info->VerticalResolution;
     bi->fb_pitch = info->PixelsPerScanLine;
     bi->fb_format = info->PixelFormat == PixelRedGreenBlueReserved8BitPerColor ? FB_RGBX : FB_BGRX;
+    if (high_test)
+    {
+      /* no machine in a test has its framebuffer above 4GB: memory up
+         there stands in for one, and the test reads the picture from it.
+         The firmware's memory map does not show that memory until it is
+         needed, so it is not asked: the test's machine has 6 GB */
+      uint64_t at = 0x140123000ull;
+
+      bi->fb_phys = (uint32_t)at;
+      bi->fb_phys_hi = (uint32_t)(at >> 32);
+      log_fb(u"Test framebuffer", at, bi->fb_width, bi->fb_height, bi->fb_pitch);
+    }
     return;
   }
   p_gop = 0;
@@ -671,7 +687,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *systab)
     bi->flags |= BOOTF_LOG_PAUSE;
     print(u"The monitor's log will stay on the screen for a while (\\MDOS\\BOOTWAIT).\r\n");
   }
-  find_framebuffer(bi, file_exists(image, FBPROBE_FILE));
+  find_framebuffer(bi, file_exists(image, FBPROBE_FILE), file_exists(image, FBHIGH_FILE));
   for (i = 0; i < st->NumberOfTableEntries; i++)
     if (guid_eq(&st->ConfigurationTable[i].VendorGuid, &acpi20_guid))
       bi->rsdp = (uint32_t)(uint64_t)st->ConfigurationTable[i].VendorTable;

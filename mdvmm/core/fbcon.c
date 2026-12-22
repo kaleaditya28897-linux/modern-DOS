@@ -43,6 +43,48 @@ static const uint8_t cga[16][3] = {
 
 static void log_replay(uint32_t lines);
 
+uint32_t *fb_mem;
+static int fb_high;                     /* above 4GB */
+
+#define FB_SEEN  0xD0000000u            /* where programs see such a framebuffer */
+
+static uint64_t fb_phys64(void)
+{
+  return (uint64_t)boot.fb_phys_hi << 32 | boot.fb_phys;
+}
+
+/* VBE: the framebuffer's address. One above 4GB has none a program
+   could use: it gets a made up one, known to DPMI function 0800h */
+uint32_t fb_lfb(void)
+{
+  return fb_high ? FB_SEEN + (boot.fb_phys & 0x3fffff) : boot.fb_phys;
+}
+
+/* DPMI 0800h: if phys is in a framebuffer above 4GB, map all of it with
+   large pages at the next 4MB boundary from *next on (below end).
+   0: not there; 1: *lin is the address asked for; -1: no room */
+int fb_user_map(uint32_t phys, uint32_t size, uint32_t *next, uint32_t end, uint32_t *lin)
+{
+  uint32_t start = (*next + 0x3fffff) & ~0x3fffffu, off = boot.fb_phys & 0x3fffff;
+  uint32_t span = (off + boot.fb_size + 0x3fffff) & ~0x3fffffu, p;
+
+  if (!fb_high || phys < fb_lfb() || phys - fb_lfb() >= boot.fb_size ||
+      size > boot.fb_size - (phys - fb_lfb()))
+    return 0;
+  if (start < *next || start + span > end || start + span < start)
+    return -1;
+  for (p = 0; p < span; p += 0x400000)
+    if (!map_large(start + p, (fb_phys64() & ~0x3fffffull) + p, 7))
+    {
+      while (p)
+        unmap_page(start + (p -= 0x400000));
+      return -1;
+    }
+  *lin = start + off + (phys - fb_lfb());
+  *next = start + span;
+  return 1;
+}
+
 void fbcon_init(void)
 {
   uint32_t i, pages;
@@ -52,13 +94,34 @@ void fbcon_init(void)
     kprintf("fbcon: no usable framebuffer\n");
     return;
   }
-  if (boot.fb_size > FB_MAX)
-    boot.fb_size = FB_MAX;
-  pages = (boot.fb_size + 4095) / 4096;
-  for (i = 0; i < pages; i++)
-    if (!map_page(FB_VIRT + i * 4096, boot.fb_phys + i * 4096, 3))
-      return;
-  fb = (uint32_t *)FB_VIRT;
+  if (boot.fb_size > FB_MAX - 0x400000)
+    boot.fb_size = FB_MAX - 0x400000;
+  if (boot.fb_phys_hi || boot.fb_phys + boot.fb_size < boot.fb_phys)
+  {
+    /* above 4GB: large pages, which hold 40 bits of address */
+    uint64_t at = fb_phys64() & ~0x3fffffull;
+    uint32_t span = (boot.fb_phys & 0x3fffff) + boot.fb_size;
+
+    for (i = 0; i < span; i += 0x400000)
+      if (!map_large(FB_VIRT + i, at + i, 3))
+      {
+        kprintf("fbcon: the framebuffer at %02x%08x is out of this processor's reach\n",
+                boot.fb_phys_hi, boot.fb_phys);
+        boot.fb_phys = boot.fb_phys_hi = 0;
+        return;
+      }
+    fb_high = 1;
+    fb = (uint32_t *)(FB_VIRT + (boot.fb_phys & 0x3fffff));
+  }
+  else
+  {
+    pages = (boot.fb_size + 4095) / 4096;
+    for (i = 0; i < pages; i++)
+      if (!map_page(FB_VIRT + i * 4096, boot.fb_phys + i * 4096, 3))
+        return;
+    fb = (uint32_t *)FB_VIRT;
+  }
+  fb_mem = fb;
   pitch = boot.fb_pitch;
   scale = boot.fb_width / (COLS * 8);
   if (boot.fb_height / (ROWS * 16) < scale)
@@ -82,8 +145,8 @@ void fbcon_init(void)
   lrows = boot.fb_height / (16 * lscale);
   log_on = 1;
   log_replay(lrows - 1);                /* what was logged before this */
-  kprintf("fbcon: %ux%u framebuffer at %08x, pitch %u, scale %u\n", boot.fb_width,
-          boot.fb_height, boot.fb_phys, pitch, scale);
+  kprintf("fbcon: %ux%u framebuffer at %x%08x, pitch %u, scale %u\n", boot.fb_width,
+          boot.fb_height, boot.fb_phys_hi, boot.fb_phys, pitch, scale);
 }
 
 /* the log ends, the DOS text screen begins */
