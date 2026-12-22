@@ -24,7 +24,7 @@
 /* addresses in the ROM table, order of rom.asm */
 enum rom_id {
   R_INT10, R_INT11, R_INT12, R_INT13, R_INT14, R_INT15, R_INT16, R_INT17,
-  R_INT18, R_INT19, R_INT1A, R_IRQ0_BP, R_IRQ1_BP, R_INT16_WAIT,
+  R_INT18, R_INT19, R_INT1A, R_IRQ0_BP, R_IRQ1_BP, R_INT16_WAIT, R_INT15_WAIT,
   R_DPT, R_CONFIG, R_STUB_BP, R_STUB_ENTRY, R_STUB_PSP, R_STUB_RETF,
   R_IRQ0, R_IRQ1, R_IRQ_MASTER, R_IRQ_SLAVE, R_IRET,
   R_VBE_OEM, R_VBE_VENDOR, R_VBE_PRODUCT, R_VBE_REV, R_VBE_MODES,
@@ -1318,51 +1318,130 @@ static void int1a(struct frame *f)
 
 /* ---------------------------------------------------------------- */
 
-static void int15(struct frame *f)
+/* INT 15h AH=53h: APM 1.2, as far as a desktop without a battery goes.
+   DOS programs switch the machine off with it (FDAPM, SHUTDOWN...). */
+static void apm(struct frame *f)
 {
+  int i;
+
+  switch (AL(f))
+  {
+    case 0x00:                          /* installation check */
+      AX(f) = 0x0102;
+      BX(f) = 0x504d;                   /* "PM" */
+      CX(f) = 0;                        /* real mode interface only */
+      return;
+    case 0x01: case 0x04:               /* connect, disconnect */
+    case 0x05: case 0x06:               /* CPU idle, busy */
+    case 0x08: case 0x0d: case 0x0f:    /* power management on/off, engage */
+      AH(f) = 0;
+      return;
+    case 0x07:                          /* set power state */
+      if (BX(f) == 0x0001 && CX(f) == 0x0003)           /* all devices: off */
+      {
+        for (i = 0; i < nhd; i++)
+          if (hds[i]->flush)
+            hds[i]->flush(hds[i]);
+        acpi_poweroff();
+      }
+      AH(f) = 0x60;                     /* cannot enter that state */
+      break;
+    case 0x0a:                          /* power status: mains, no battery */
+      BX(f) = 0x01ff;
+      CX(f) = 0x80ff;
+      DX(f) = 0xffff;
+      return;
+    case 0x0b:                          /* no events */
+      AH(f) = 0x80;
+      break;
+    case 0x0e:                          /* driver version */
+      AX(f) = 0x0102;
+      return;
+    default:
+      AH(f) = 0x09;                     /* unrecognized device / function */
+      break;
+  }
+  set_flag(f, EFL_CF, 1);
+}
+
+/* returns 1 if it has set where the program goes on */
+static int int15(struct frame *f)
+{
+  static uint32_t wait_until[MAX_SESSIONS];
+  uint32_t us, now, *until;
+
   set_flag(f, EFL_CF, 0);
   switch (AH(f))
   {
+    case 0x53:
+      apm(f);
+      return 0;
+    case 0x86:                          /* wait CX:DX microseconds */
+      us = (uint32_t)CX(f) << 16 | DX(f);
+      until = &wait_until[vm_current() % MAX_SESSIONS];
+      now = (uint32_t)mdvmm_ms();
+      if (!*until)
+      {
+        if (us < 2000 || !now)          /* too short for the clock (or there is none) */
+        {
+          udelay(us);
+          AH(f) = 0;
+          return 0;
+        }
+        *until = now + us / 1000;
+        if (!*until)
+          *until = 1;
+      }
+      if ((int32_t)(*until - now) > 60)
+      {
+        f->eip = rom[R_INT15_WAIT];     /* idle till the next interrupt, then here again */
+        return 1;
+      }
+      while ((int32_t)(*until - (uint32_t)mdvmm_ms()) > 0)
+        ;
+      *until = 0;
+      AH(f) = 0;
+      return 0;
     case 0x4f:                          /* keyboard intercept: keep key */
       set_flag(f, EFL_CF, 1);
-      return;
+      return 0;
     case 0x24:                          /* A20: always on */
       if (AL(f) == 0x02)
         AL(f) = 1;
       else if (AL(f) == 0x03)
         BX(f) = 0x0003;
       AH(f) = 0;
-      return;
-    case 0x86:                          /* wait CX:DX microseconds */
+      return 0;
     case 0x90:
     case 0x91:
       AH(f) = 0;
-      return;
+      return 0;
     case 0x88:                          /* KB above 1MB */
       AX(f) = boot.xms_size / 1024 > 0xffff ? 0xffff : (uint16_t)(boot.xms_size / 1024);
-      return;
+      return 0;
     case 0xe8:
       if (AL(f) == 0x01)                /* KB 1-16MB, 64K blocks above */
       {
         uint32_t kb = boot.xms_size / 1024;
         AX(f) = CX(f) = (uint16_t)(kb > 15 * 1024 ? 15 * 1024 : kb);
         BX(f) = DX(f) = (uint16_t)(kb > 15 * 1024 ? (kb - 15 * 1024) / 64 : 0);
-        return;
+        return 0;
       }
       if (AL(f) == 0x20)
       {
         e820(f);
-        return;
+        return 0;
       }
       break;
     case 0xc0:
       f->es = ROM_SEG;
       BX(f) = rom[R_CONFIG];
       AH(f) = 0;
-      return;
+      return 0;
   }
   AH(f) = 0x86;                         /* not supported */
   set_flag(f, EFL_CF, 1);
+  return 0;
 }
 
 /* INT 2Fh AX=DE07h: install the mouse driver (INT 33h). DOS resets
@@ -1445,7 +1524,7 @@ int bios_bp(struct frame *f, uint16_t ip)
     case R_INT12: AX(f) = BDA16(0x13); break;
     case R_INT13: int13(f); break;
     case R_INT14: AH(f) = 0x80; break;          /* timeout: no ports */
-    case R_INT15: int15(f); break;
+    case R_INT15: if (int15(f)) goto done; break;
     case R_INT16: int16(f); goto done;          /* sets IP itself */
     case R_INT17: AH(f) = 0x01; break;          /* timeout */
     case R_INT18: panic("bios: no bootable disk (INT 18h)");

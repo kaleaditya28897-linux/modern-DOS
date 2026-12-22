@@ -23,7 +23,7 @@ header:
         dw      (table_end - table) / 2
 table:
         dw      int10, int11, int12, int13, int14, int15, int16, int17
-        dw      int18, int19, int1a, irq0_bp, irq1_bp, int16_wait
+        dw      int18, int19, int1a, irq0_bp, irq1_bp, int16_wait, int15_wait
         dw      dpt, config_table, stub_bp, stub_entry, stub_psp, stub_retf
         dw      irq0, irq1, irq_master, irq_slave, dummy_iret
         dw      vbe_oem, vbe_vendor, vbe_product, vbe_rev, vbe_modes
@@ -61,6 +61,12 @@ int16_wait:
         sti
         hlt                             ; a real idle HLT: wait for a key
         jmp     int16
+
+; INT 15h AH=86h (wait) with time left: the same
+int15_wait:
+        sti
+        hlt
+        jmp     int15
 
 ; ---- hardware interrupts ----
 irq0:                                   ; INT 08h: timer

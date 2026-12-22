@@ -265,6 +265,7 @@ void nic_register(struct nic *n)
 
 void nic_init(void)
 {
+  clock_init();
   if (boot.flags & BOOTF_NO_NET)
   {
     kprintf("nic: network drivers skipped (\\MDOS\\NONET)\n");

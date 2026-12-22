@@ -111,8 +111,10 @@ mcopy -i esp.img diskrw ::/MDOS/DISKRW
 fail=0
 play() {   # play name qemu...: pictures into $WORK/name-NN.ppm
   local name=$1; shift
+  local try
   echo "== $name"
-  rm -f debug.log mon.sock
+  for try in 1 2; do
+  rm -f debug.log mon.sock gameflaw
   rm -f serial.log
   "$@" -display none -debugcon file:debug.log -serial file:serial.log -monitor unix:mon.sock,server,nowait \
     -no-reboot </dev/null &
@@ -132,7 +134,14 @@ m, c = re.search(r"EIP=([0-9a-f]+)", d), re.search(r"CS =([0-9a-f]+)", d)
 if m and c:                             # the code there (a real mode address)
     at = int(c.group(1), 16) * 16 + int(m.group(1), 16)
     s.sendall(("x /64xb 0x%x\n" % max(at - 24, 0)).encode()); time.sleep(0.5)
-    print("\n".join("   code: " + l for l in s.recv(65536).decode("latin1").split("\r\n") if ":" in l))
+    code = [l for l in s.recv(65536).decode("latin1").split("\r\n") if ":" in l]
+    print("\n".join("   code: " + l for l in code))
+    # The game's own flaw: at its start it counts loops for five timer
+    # ticks, comparing the tick count's low byte as a signed number. Begun
+    # at a count of 123-127 (one start in fifty, on any machine) that never
+    # ends.
+    if "0x98 0x2b 0x46 0xfe 0x3d 0x05 0x00 0x7c" in " ".join(" ".join(l.split(":", 1)[1].split()) for l in code):
+        open("gameflaw", "w").close()
 for i in range(2):                      # the BIOS tick count, a second apart
     s.sendall(b"xp /4xb 0x46c\n"); time.sleep(1)
     print("   ticks: " + " ".join(s.recv(65536).decode("latin1").split()[-6:-2]))
@@ -145,6 +154,10 @@ PY
   fi
   kill $QPID 2>/dev/null || true
   wait $QPID 2>/dev/null || true
+  [ $try = 1 ] && [ -f gameflaw ] || break
+  echo "   the game hangs in its own start-up loop (it compares the tick count as a signed byte): once more"
+  rm -f "$WORK/$name"*.ppm
+  done
   grep -a "^vga: \|^bios: \(VBE\|video\)\|^dpmi: \|^v86: a program\|^kbd: \|PANIC" -A5 debug.log | head -12 | sed 's/^/   monitor: /' || true
   if grep -aq "PANIC" debug.log; then echo "  FAIL $name: monitor panic"; fail=1; fi
 }

@@ -60,7 +60,8 @@ Network (new, little tested on real machines)
                  (WATTCP.CFG).
   SSH            SSH client: SSH user@host [command], SSH /KEYGEN
   MDLOG          the monitor's log; MDLOG /N adds the network card's state
-  MDSYS          kind of boot; MDSYS REBOOT restarts the machine
+  MDSYS          kind of boot; MDSYS REBOOT restarts the machine,
+                 MDSYS POWEROFF switches it off
   PKG            package manager (UEFI boots): PKG UPDATE, LIST, INSTALL
 In the desktop (MDDESK): Terminal (a DOS prompt in a window)
 and Browser (http and https pages as text).

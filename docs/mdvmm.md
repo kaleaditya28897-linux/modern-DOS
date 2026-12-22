@@ -357,7 +357,15 @@ The core then sets up a PC (`bios.c`):
   AH=87h block moves and DPMI 0800h mappings translate addresses in this
   window (`ext_phys`); moves outside it fail.
 - INT 1Ah (ticks, CMOS RTC), INT 11h, 12h, 14h, 15h (C0h, 24h, 4Fh),
-  17h, 18h, 19h.
+  17h, 18h, 19h. INT 15h AH=86h waits, by the monitor's clock, the
+  session idle meanwhile.
+- Power: INT 15h AH=53h is an APM 1.2 BIOS as far as a machine without a
+  battery goes, so DOS programs can switch the machine off (`MDSYS
+  POWEROFF`, FDAPM, SHUTDOWN). "Off" writes the disks' caches out and
+  goes the ACPI way (`acpi.c`): the power management control registers
+  from the fixed description table, the sleep type from the `_S5` package,
+  found as bytes in the DSDT or an SSDT (no AML is run); the sleep control
+  register on hardware reduced machines.
 
 Finally the boot sector of the disk image is started at 0000:7C00, as a
 BIOS does, and loads the kernel.

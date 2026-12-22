@@ -1,7 +1,11 @@
 ; PITTEST.COM - the 8254 timer as a DOS program uses it (tests): its
 ; counter must count, and at a reload value of 11932 the timer interrupt
 ; must come 100 times a second (by the clock chip's seconds).
-; Prints "PITTEST: counter moves" and "PITTEST: nnn interrupts in a second".
+; Then a wait of 3.5 seconds (INT 15h AH=86h) from the start of a second
+; must end in the fourth (a session's own tick count is no measure: ticks
+; it is owed come later).
+; Prints "PITTEST: counter moves", "PITTEST: interrupts in a second: nnn"
+; and "PITTEST: seconds begun in a 3.5 second wait: n".
         org     100h
 
 start:  call    readpit
@@ -78,6 +82,29 @@ start:  call    readpit
         mov     dx, di
         mov     ah, 9
         int     21h
+
+        call    second
+        mov     bl, al
+.edge2: call    second                  ; a second begins
+        cmp     al, bl
+        je      .edge2
+        call    bin
+        push    ax
+        mov     cx, 35h                 ; 3500000 microseconds: ends between two seconds
+        mov     dx, 67e0h
+        mov     ah, 86h
+        int     15h
+        call    second
+        call    bin
+        pop     bx
+        sub     al, bl
+        jnc     .same
+        add     al, 60                  ; into the next minute
+.same:  add     al, '0'
+        mov     [m_secs], al
+        mov     dx, m_wait
+        mov     ah, 9
+        int     21h
         mov     ax, 4c00h
         int     21h
 
@@ -89,6 +116,13 @@ readpit:
         mov     ah, al
         in      al, 40h
         xchg    al, ah
+        ret
+
+; AL from BCD
+bin:    mov     ah, al
+        and     al, 0fh
+        shr     ah, 4
+        aad
         ret
 
 ; AL = the clock chip's seconds
@@ -115,4 +149,6 @@ acc     dw      0
 m_still db      'PITTEST: the counter stands', 13, 10, '$'
 m_moves db      'PITTEST: counter moves', 13, 10, '$'
 m_count db      'PITTEST: interrupts in a second: $'
+m_wait  db      'PITTEST: seconds begun in a 3.5 second wait: '
+m_secs  db      '0', 13, 10, '$'
 digits  db      '00000', 13, 10, '$'

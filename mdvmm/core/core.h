@@ -155,6 +155,7 @@ int dpmi_take_pending(struct frame *pm);
 void dpmi_rm_exit(void);
 int dpmi_active(void);
 int dpmi_irq_hooked(int irq);
+void clock_init(void);
 unsigned long mdvmm_ms(void);            /* milliseconds since the start (ipxenic.c) */
 int dpmi_owner(void);
 void dpmi_session_switch(int from, int to);
@@ -236,6 +237,7 @@ int bios_bp(struct frame *f, uint16_t ip);
 int bios_mouse_install(void);
 void apic_setup(void);
 void timer_selftest(void);
+void acpi_poweroff(void);                       /* returns if it cannot (acpi.c) */
 int pit_port_in(uint16_t port, uint8_t *v);     /* the HPET as the 8254 (apic.c) */
 int pit_port_out(uint16_t port, uint8_t v);
 uint32_t hpet_tsc_per_ms(void);

@@ -66,7 +66,7 @@ ECHO   NET          the SSH server (needs AUTHKEYS.TXT or SSHD /PASSWD)
 ECHO   PKG          package manager; SSH: the SSH client (UEFI boots)
 ECHO   MDLOG        the monitor's log; MDLOG /N with the network card's state
 ECHO.
-ECHO   MDSYS        state; MDSYS REBOOT restarts; TRYBOOT / KEEP: try a new build
+ECHO   MDSYS        state; MDSYS REBOOT / POWEROFF; TRYBOOT / KEEP: try a new build
 ECHO.
 SET WATTCP.CFG=A:\\
 SET TEMP=A:\\

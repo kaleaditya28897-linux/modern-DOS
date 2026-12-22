@@ -3,6 +3,7 @@
 ;   MDSYS            show the state (kind of boot, trial)
 ;   MDSYS KEEP       confirm a trial boot: no automatic restart
 ;   MDSYS REBOOT     restart the machine
+;   MDSYS POWEROFF   switch the machine off (APM; the monitor's on UEFI boots)
 ;   MDSYS DISK       exit code 0 if hard disks can be written, 1 if they are
 ;                    read-only (a start from a stick); prints nothing
 ;   MDSYS WRITE      exit code 0 if a file can be made in C:\MDOS\TEMP, 1 if
@@ -39,6 +40,8 @@ start:
         je      keep
         cmp     al, 'R'
         je      reboot
+        cmp     al, 'P'
+        je      poweroff
         cmp     al, 'D'
         je      disk
         mov     dx, msg_usage
@@ -128,6 +131,27 @@ reboot: mov     dx, msg_reboot
         out     64h, al
         jmp     $
 
+poweroff:
+        mov     dx, msg_off
+        call    print
+        mov     ah, 0dh                 ; DOS: write its buffers to the disks
+        int     21h
+        mov     ax, 5301h               ; APM: connect
+        xor     bx, bx
+        int     15h
+        mov     ax, 530eh               ; version 1.2 (1.0 has no "off")
+        xor     bx, bx
+        mov     cx, 0102h
+        int     15h
+        mov     ax, 5307h               ; all devices: off
+        mov     bx, 1
+        mov     cx, 3
+        int     15h
+        mov     dx, msg_stillon
+        call    print
+        mov     ax, 4c01h
+        int     21h
+
 nomon:  mov     dx, msg_nomon
         call    print
         mov     ax, 4cffh
@@ -144,5 +168,7 @@ msg_normal  db  'Installed system.', 13, 10, '$'
 msg_trial   db  'TRIAL boot: restarts in ten minutes unless confirmed with MDSYS KEEP.', 13, 10, '$'
 msg_kept    db  'Trial boot, confirmed: it stays until the next restart.', 13, 10, '$'
 msg_reboot  db  'Restarting...', 13, 10, '$'
+msg_off     db  'Switching off...', 13, 10, '$'
+msg_stillon db  'This machine cannot be switched off by a program.', 13, 10, '$'
 msg_nomon   db  'MDVMM is not running.', 13, 10, '$'
-msg_usage   db  'Usage: MDSYS [KEEP | REBOOT | DISK | WRITE]', 13, 10, '$'
+msg_usage   db  'Usage: MDSYS [KEEP | REBOOT | POWEROFF | DISK | WRITE]', 13, 10, '$'

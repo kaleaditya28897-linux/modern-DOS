@@ -119,7 +119,9 @@ PY
     n=$(sed -n 's/^PITTEST: interrupts in a second: 0*\([0-9]*\).*/\1/p' out.txt)
     if grep -aq "PITTEST: counter moves" out.txt && [ "${n:-0}" -ge 85 ] && [ "${n:-0}" -le 115 ]; then
       ok "$name: the 8254's counter counts; set to 100 Hz it interrupts $n times a second"
-    else bad "$name: the 8254 as a program uses it"; head -5 out.txt | sed 's/^/       /'; fi ;;
+    else bad "$name: the 8254 as a program uses it"; head -5 out.txt | sed 's/^/       /'; fi
+    grep -aq "PITTEST: seconds begun in a 3.5 second wait: 3" out.txt && ok "$name: a wait of 3.5 seconds (INT 15h) takes that long" ||
+      bad "$name: $(grep -a 'second wait' out.txt || echo 'no wait result')" ;;
   esac
   if grep -a -A12 "PANIC\|v86: a program\|dpmi: .*ended" debug.log > out.txt; then bad "$name: the monitor's log"; head -16 out.txt | sed 's/^/       /'; else ok "$name: nothing bad in the monitor's log"; fi
   if [ $fail != $was ]; then  # what the monitor and the card say (Ctrl+Alt+F12)
@@ -137,6 +139,12 @@ PY
     grep -a "^nic\|^ipxe\|^vm: session\|^vm: int\|^sshd" debug.log | tail -24 | sed 's/^/       monitor: /'
   fi
   grep -a "cannot be loaded" debug.log | head -3 | sed 's/^/       note: /'
+  # the machine is switched off by a DOS program: APM, which on UEFI is the monitor's (ACPI)
+  timeout 30 ssh "${OPTS[@]}" -p $PORT dos@127.0.0.1 "MDSYS POWEROFF" > out.txt 2>&1 || true
+  for i in $(seq 1 20); do kill -0 $QPID 2>/dev/null || break; sleep 1; done
+  if kill -0 $QPID 2>/dev/null; then bad "$name: MDSYS POWEROFF leaves the machine on"; tr -d '\r' < out.txt | head -3 | sed 's/^/       /'
+    grep -a "^acpi" debug.log | sed 's/^/       monitor: /'
+  else ok "$name: MDSYS POWEROFF switches the machine off"; fi
   [ -z "${KEEPLOG:-}" ] || cp debug.log "$ROOT/_output/matrix-debug.log"
   kill $QPID 2>/dev/null || true; wait $QPID 2>/dev/null || true
 }

@@ -91,10 +91,12 @@ static void c_debug(struct nic *n)
   ipxe_debug(((struct card *)n)->index);
 }
 
-void ipxenic_init(void)
+/* the clock, for iPXE and for everything else that has to know how long
+   something took (key repeat, INT 15h waits): also without a network */
+void clock_init(void)
 {
-  int n, i;
-
+  if (tsc_per_ms)
+    return;
   /* The clock: time stamp counter ticks in 50 ms, which the 8254's
      channel 2 (the speaker's, its gate and output at port 61h) counts
      down once. Not timer interrupts: with interrupts off one that was due
@@ -132,9 +134,16 @@ void ipxenic_init(void)
   }
   kprintf("clock: %u time stamp counter ticks a millisecond\n", tsc_per_ms);
   if (!tsc_per_ms)
-    kprintf("ipxe: no clock (the 8254 does not tick): driver timeouts will not work\n");
+    kprintf("clock: none (no timer to set it by): timeouts and waits will not work\n");
   tsc_start = rdtsc();
 
+}
+
+void ipxenic_init(void)
+{
+  int n, i;
+
+  clock_init();
   /* iPXE's memory model: physical = virtual + offset, true for the pool */
   ipxe_set_virt_offset(boot.pool_phys - KBASE);
   n = ipxe_init();
