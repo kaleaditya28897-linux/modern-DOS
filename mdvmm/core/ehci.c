@@ -632,8 +632,8 @@ static void ehci_found(int bus, int dev, int fn)
   REG(h, USBINTR) = 0;                                            /* polled */
   if ((hcs_params >> 12) & 0xf)
   {
-    REG(h, CONFIGFLAG) = 0;             /* every port to its companion */
-    kprintf("ehci: controller at %02x:%02x.%x left to its UHCI companions\n", bus, dev, fn);
+    REG(h, CONFIGFLAG) = 0;             /* every port to its companion (uhci.c, ohci.c) */
+    kprintf("ehci: controller at %02x:%02x.%x left to its companions\n", bus, dev, fn);
     return;
   }
   if (nhc == MAX_HC || !(h->frames = page_alloc()) || !(h->page = page_alloc()))

@@ -123,7 +123,7 @@ run "UHCI, hub" "uhci: hub at address 1, 8 ports|uhci: hub 01 port 02: keyboard|
   -drive file=esp.img,format=raw,if=ide \
   -device piix3-usb-uhci,id=u -device usb-hub,bus=u.0,port=1 \
   -device usb-kbd,bus=u.0,port=1.2 -device usb-mouse,bus=u.0,port=1.3
-run "EHCI with companions (Mac-like)" "ehci: controller at .* left to its UHCI companions|uhci: hub at address 1|: keyboard" \
+run "EHCI with companions (Mac-like)" "ehci: controller at .* left to its companions|uhci: hub at address 1|: keyboard" \
   -machine q35,i8042=off \
   -device ich9-usb-ehci1,id=e -device ich9-usb-uhci1,masterbus=e.0,firstport=0 \
   -device ich9-usb-uhci2,masterbus=e.0,firstport=2 -device ich9-usb-uhci3,masterbus=e.0,firstport=4 \
@@ -141,6 +141,17 @@ run "xHCI, hubs" "xhci: port [0-9]*: hub, 8 ports|xhci: port [0-9]*\.4: hub, 8 p
   -drive file=esp.img,format=raw,if=ide \
   -device qemu-xhci,id=x -device usb-hub,bus=x.0,port=1 -device usb-hub,bus=x.0,port=1.4 \
   -device usb-kbd,bus=x.0,port=1.4.2 -device usb-mouse,bus=x.0,port=1.4.3
+run "OHCI" "ohci: controller 0 port 01: keyboard|ohci: controller 0 port 02: mouse" \
+  -drive file=esp.img,format=raw,if=ide \
+  -device pci-ohci,id=o -device usb-kbd,bus=o.0,port=1 -device usb-mouse,bus=o.0,port=2
+PLUG="device_add usb-kbd,bus=o.0,port=1.2,id=k;device_del k;device_del m;device_add usb-kbd,bus=o.0,port=1.5,id=k2;device_add usb-kbd,bus=o.0,port=3,id=k3;device_del k3" \
+run "OHCI, hub, keyboards come and go" "ohci: hub at address 1, 8 ports|ohci: hub 01 port 03: mouse|ohci: hub 01 port 02: keyboard|ohci: hub 01 port 02: device removed|ohci: hub 01 port 03: device removed|ohci: hub 01 port 05: keyboard|ohci: controller 0 port 03: keyboard|ohci: controller 0 port 03: device removed" \
+  -drive file=esp.img,format=raw,if=ide \
+  -device pci-ohci,id=o -device usb-hub,bus=o.0,port=1 -device usb-mouse,bus=o.0,port=1.3,id=m
+run "EHCI with an OHCI companion" "ehci: controller at .* left to its companions|ohci: controller 0 port 01: keyboard|ohci: controller 0 port 02: mouse" \
+  -drive file=esp.img,format=raw,if=ide \
+  -device ich9-usb-ehci1,id=e -device pci-ohci,masterbus=e.0,firstport=0,num-ports=6 \
+  -device usb-kbd,bus=e.0,port=1 -device usb-mouse,bus=e.0,port=2
 run "EHCI alone (no companions)" "ehci: controller 0 at .* no companions|ehci: controller 0 port 01: keyboard|ehci: controller 0 port 02: mouse" \
   -drive file=esp.img,format=raw,if=ide \
   -device usb-ehci,id=e -device usb-kbd,bus=e.0,port=1 -device usb-mouse,bus=e.0,port=2

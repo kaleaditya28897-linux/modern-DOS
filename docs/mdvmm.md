@@ -333,7 +333,8 @@ The core then sets up a PC (`bios.c`):
   firmware (legacy support handoff) and reset; devices on root ports and
   behind hubs are addressed and the first HID boot keyboard interface gets
   eight queued interrupt transfers. Machines without xHCI (older Macs) get
-  the same from `uhci.c`, their EHCI controllers left to the UHCI
+  the same from `uhci.c` or `ohci.c` (the USB 1.1 controllers of Intel
+  and VIA, and of everybody else), their EHCI controllers left to these
   companions. An EHCI controller without companions (Intel's 5 and 6
   series chipsets, whose sockets are the ports of a built-in high speed
   hub) is driven by `ehci.c`: high speed devices on its ports, any speed
@@ -385,8 +386,7 @@ BIOS does, and loads the kernel.
   chip: their ticks stay at the rate set last, the counter does not move
   (DJGPP's `uclock()`; the SSH server takes its start-up randomness from
   the timer ticks there, and from RDRAND where the processor has it).
-- USB keyboards need an xHCI, EHCI or UHCI controller (boards with OHCI
-  need a PS/2 keyboard). On Intel's 7, 8 and 9 series chipsets the shared
+- USB keyboards work on xHCI, EHCI, UHCI and OHCI controllers. On Intel's 7, 8 and 9 series chipsets the shared
   ports are switched to xHCI. A low or full speed device straight on a
   port of an EHCI controller without companions is out of reach (such
   machines have the built-in hub in between).

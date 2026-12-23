@@ -300,6 +300,9 @@ void usbkbd_new(void);
 int xhci_leds(uint8_t leds);             /* HID output report: num 1, caps 2, scroll 4; */
 int uhci_leds(uint8_t leds);             /* returns the number of keyboards */
 int ehci_leds(uint8_t leds);
+int ohci_leds(uint8_t leds);
+void ohci_init(void);                   /* after ehci_init */
+void ohci_poll(void);
 
 /* mouse.c: INT 33h on UEFI boots */
 void mouse_input(int buttons, int dx, int dy);

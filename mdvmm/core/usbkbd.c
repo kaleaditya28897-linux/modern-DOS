@@ -126,7 +126,7 @@ void usbkbd_leds(uint8_t locks)
   if (leds == leds_sent)
     return;
   leds_sent = leds;
-  if (xhci_leds(leds) + uhci_leds(leds) + ehci_leds(leds))
+  if (xhci_leds(leds) + uhci_leds(leds) + ehci_leds(leds) + ohci_leds(leds))
     kprintf("usbkbd: lights %02x\n", leds);
 }
 
