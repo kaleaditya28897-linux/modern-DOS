@@ -108,6 +108,28 @@ void usbkbd_report(const uint8_t *r)
   memcpy(last, r, 8);
 }
 
+/* The lights: `locks` is the BIOS's keyboard flags byte (0040:0017) of
+   the session that has the keyboard. Sent when they change, and anew when
+   a keyboard arrives (usbkbd_new). */
+static uint8_t leds_sent = 0xff;
+
+void usbkbd_new(void)
+{
+  leds_sent = 0xff;
+}
+
+void usbkbd_leds(uint8_t locks)
+{
+  /* scroll 10h, num 20h, caps 40h -> the HID report's num 1, caps 2, scroll 4 */
+  uint8_t leds = (uint8_t)((locks >> 5 & 3) | (locks >> 2 & 4));
+
+  if (leds == leds_sent)
+    return;
+  leds_sent = leds;
+  if (xhci_leds(leds) + uhci_leds(leds) + ehci_leds(leds))
+    kprintf("usbkbd: lights %02x\n", leds);
+}
+
 /* timer tick: typematic repeat of the last key held down */
 void usbkbd_tick(void)
 {

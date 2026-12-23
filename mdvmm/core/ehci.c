@@ -108,7 +108,7 @@ struct edev {                           /* a device with an address */
 
 struct hidep {
   struct ehci *hc;
-  int addr, ep, kind, mps;
+  int addr, ep, kind, mps, ifnum;
   uint32_t page;                        /* QH at 0, transfers at EP_TDS, buffers at EP_BUF */
   uint32_t token;
   int head, tail;                       /* the next to complete; the inactive one */
@@ -269,18 +269,18 @@ static void ep_start(struct hidep *e)
   q->token = 0;                         /* DATA0 */
 }
 
-static void hid_endpoint(const struct edev *d, int ep, int mps, int kind)
+static struct hidep *hid_endpoint(const struct edev *d, int ep, int mps, int kind)
 {
   struct ehci *h = d->hc;
   struct hidep *e;
   struct qh *q, *start;
 
   if (nep == MAX_EP)
-    return;
+    return 0;
   e = &eps[nep];
   memset(e, 0, sizeof(*e));
   if (!(e->page = page_alloc()))
-    return;
+    return 0;
   if (mps > 64)
     mps = 64;
   if (mps < 3 && kind != HUB)
@@ -301,6 +301,7 @@ static void hid_endpoint(const struct edev *d, int ep, int mps, int kind)
   q->link = start->link;
   start->link = e->page | LINK_QH;
   nep++;
+  return e;
 }
 
 static void hub_scan(struct edev *d, int settle);
@@ -489,7 +490,14 @@ static void new_device(struct ehci *h, int speed, const char *where, struct edev
       continue;
     control(u, 0x21, 0x0b, 0, (uint16_t)ifs[i].ifnum, 0, 0);      /* boot protocol */
     control(u, 0x21, 0x0a, 0, (uint16_t)ifs[i].ifnum, 0, 0);      /* SET_IDLE: on change */
-    hid_endpoint(u, ifs[i].ep, ifs[i].mps, ifs[i].mouse ? MOUSE : KBD);
+    {
+      struct hidep *e = hid_endpoint(u, ifs[i].ep, ifs[i].mps, ifs[i].mouse ? MOUSE : KBD);
+      if (e)
+      {
+        e->ifnum = ifs[i].ifnum;
+        usbkbd_new();
+      }
+    }
     kprintf("ehci: %s: %s\n", where, ifs[i].mouse ? "mouse" : "keyboard");
   }
 }
@@ -690,6 +698,24 @@ static void ep_restart(struct hidep *e)
   }
   control(d, 0x02, 1, 0, (uint16_t)e->ep, 0, 0);        /* CLEAR_FEATURE(ENDPOINT_HALT): DATA0 again */
   ep_start(e);
+}
+
+/* the keyboards' lights: SET_REPORT (output) */
+int ehci_leds(uint8_t leds)
+{
+  int i, n = 0;
+
+  for (i = 0; i < nep; i++)
+  {
+    struct edev *d = by_addr(eps[i].hc, eps[i].addr);
+
+    if (eps[i].kind != KBD || !d)
+      continue;
+    if (control(d, 0x21, 9, 0x0200, (uint16_t)eps[i].ifnum, 1, &leds) < 0)
+      kprintf("ehci: address %d: the keyboard's lights are not set\n", eps[i].addr);
+    n++;
+  }
+  return n;
 }
 
 /* timer tick: collect the reports; ports that changed */

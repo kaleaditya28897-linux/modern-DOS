@@ -80,6 +80,9 @@ try:
         time.sleep(1)
     if os.environ.get("PLUG"):
         time.sleep(6)                   # UHCI root ports are looked at every few seconds
+    for c in ("caps_lock", "caps_lock"):    # the light on, and off again
+        s.sendall(("sendkey %s\n" % c).encode())
+        time.sleep(0.5)
     for c in "ECHO Typed: aB3-usb\nA:\\POWEROFF\n":
         s.sendall(("sendkey %s\n" % key(c)).encode())
         time.sleep(0.15)
@@ -95,12 +98,16 @@ PY
   kill $typer 2>/dev/null || true
   echo "-- $name"
   [ -n "$KEEP" ] && cp debug.log "$KEEP/usb-${name%% *}.log" && cp serial.log "$KEEP/usb-${name%% *}.serial"
-  grep -a "uhci:\|ehci:\|xhci:\|PANIC" debug.log | sed 's/\r$//; s/^/   /'
+  grep -a "uhci:\|ehci:\|xhci:\|usbkbd: lights\|PANIC" debug.log | sed 's/\r$//; s/^/   /'
   local IFS='|' m
   for m in $markers; do
     if grep -aq "$m" debug.log; then echo "  ok   $name: $m"; else
       echo "  FAIL $name: log lacks '$m'"; fail=1; fi
   done
+  if grep -aq "^usbkbd: lights 03" debug.log && [ "$(grep -a "^usbkbd: lights" debug.log | tail -1 | tr -d '\r')" = "usbkbd: lights 01" ] &&
+     ! grep -aq "lights are not set" debug.log; then
+    echo "  ok   $name: Caps Lock switches the keyboard's light on and off"; else
+    echo "  FAIL $name: the keyboard's lights"; fail=1; fi
   if grep -aq "MDVMM core:" debug.log && grep -aq "USB TEST READY" serial.log &&
      sed 's/\r//g' serial.log | grep -aq "^Typed: aB3-usb$"; then
     echo "  ok   $name: typed text arrived at the DOS prompt"; else

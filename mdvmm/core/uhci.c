@@ -103,7 +103,7 @@ struct udev {                           /* a device with an address */
 struct hidep {
   struct uhci *hc;
   int addr;
-  int kind;
+  int kind, ifnum, ls, ep0mps;
   uint32_t page;                        /* QH at 0, TDs at 0x20.., buffers at 0x800.. */
   uint32_t token;                       /* without the toggle */
   uint32_t status;
@@ -210,7 +210,7 @@ static int control(struct uhci *h, int addr, int ls, int mps, uint8_t type, uint
 /* ---------------------------------------------------------------- */
 /* devices                                                          */
 
-static void hid_endpoint(struct uhci *h, int addr, int ls, int ep, int mps, int kind)
+static struct hidep *hid_endpoint(struct uhci *h, int addr, int ls, int ep, int mps, int kind)
 {
   struct hidep *e;
   uint8_t *page;
@@ -219,11 +219,11 @@ static void hid_endpoint(struct uhci *h, int addr, int ls, int ep, int mps, int 
   int i;
 
   if (nep == MAX_EP)
-    return;
+    return 0;
   e = &eps[nep];
   memset(e, 0, sizeof(*e));
   if (!(e->page = page_alloc()))
-    return;
+    return 0;
   if (mps > 64)
     mps = 64;
   if (mps < 3 && kind != HUB)
@@ -233,6 +233,7 @@ static void hid_endpoint(struct uhci *h, int addr, int ls, int ep, int mps, int 
   page = pool_ptr(e->page);
   q = (struct qh *)page;
   td = (struct td *)(page + 0x20);
+  e->ls = ls;
   e->hc = h;
   e->addr = addr;
   e->kind = kind;
@@ -250,6 +251,7 @@ static void hid_endpoint(struct uhci *h, int addr, int ls, int ep, int mps, int 
   q->link = start->link;
   start->link = e->page | LINK_QH;
   nep++;
+  return e;
 }
 
 static void hub_scan(struct udev *d, int settle);
@@ -421,7 +423,15 @@ static void new_device(struct uhci *h, int ls, int depth, const char *where, int
       continue;
     control(h, addr, ls, mps, 0x21, 0x0b, 0, (uint16_t)ifs[i].ifnum, 0, 0);   /* boot protocol */
     control(h, addr, ls, mps, 0x21, 0x0a, 0, (uint16_t)ifs[i].ifnum, 0, 0);   /* SET_IDLE: on change */
-    hid_endpoint(h, addr, ls, ifs[i].ep, ifs[i].mps, ifs[i].mouse ? MOUSE : KBD);
+    {
+      struct hidep *e = hid_endpoint(h, addr, ls, ifs[i].ep, ifs[i].mps, ifs[i].mouse ? MOUSE : KBD);
+      if (e)
+      {
+        e->ifnum = ifs[i].ifnum;
+        e->ep0mps = mps;
+        usbkbd_new();
+      }
+    }
     kprintf("uhci: %s: %s\n", where, ifs[i].mouse ? "mouse" : "keyboard");
   }
 }
@@ -575,6 +585,22 @@ void uhci_init(void)
 {
   mdelay(100);                          /* ports come over from EHCI (ehci.c, before this) */
   pci_scan(0x0c0300, uhci_found);
+}
+
+/* the keyboards' lights: SET_REPORT (output) */
+int uhci_leds(uint8_t leds)
+{
+  int i, n = 0;
+
+  for (i = 0; i < nep; i++)
+    if (eps[i].kind == KBD)
+    {
+      if (control(eps[i].hc, eps[i].addr, eps[i].ls, eps[i].ep0mps, 0x21, 9, 0x0200,
+                  (uint16_t)eps[i].ifnum, 1, &leds) < 0)
+        kprintf("uhci: address %d: the keyboard's lights are not set\n", eps[i].addr);
+      n++;
+    }
+  return n;
 }
 
 /* timer tick: collect the reports; ports that changed */

@@ -1507,6 +1507,8 @@ int bios_bp(struct frame *f, uint16_t ip)
       }
     }
     usbkbd_tick();
+    if (vm_has_focus())                 /* the lights follow the session at the keyboard */
+      usbkbd_leds(BDA8(0x17));
     fbcon_update();
     vga_tick();
     f->eip++;

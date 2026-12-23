@@ -101,7 +101,7 @@ struct kbd {                            /* an interrupt endpoint: HID boot inter
   struct hc *hc;
   struct dev *dev;
   int slot, dci;
-  int kind;
+  int kind, ifnum;
   int halted, errors;                   /* stopped by an error; errors in a row */
   struct ring ring;
   uint32_t bufs;                        /* page: NBUF reports, 64 bytes apart */
@@ -590,6 +590,9 @@ static void new_device(struct hc *h, int parent, uint32_t port, uint32_t speed)
     k->dev = d;
     k->slot = slot;
     k->kind = ifs[i].kind;
+    k->ifnum = ifs[i].ifnum;
+    if (k->kind == KBD)
+      usbkbd_new();
     k->dci = (ifs[i].ep & 0xf) * 2 + 1;
     if (!ring_init(&k->ring))
       goto drop;
@@ -759,6 +762,22 @@ static void root_scan(struct hc *h)
 }
 
 /* timer tick, INT 16h: reports; ports that changed; endpoints that stopped */
+/* the keyboards' lights: SET_REPORT (output) */
+int xhci_leds(uint8_t leds)
+{
+  int i, n = 0, cc;
+
+  for (i = 0; i < nkbd; i++)
+    if (kbds[i].kind == KBD)
+    {
+      *(uint8_t *)pool_ptr(kbds[i].hc->buf) = leds;
+      if ((cc = control(kbds[i].dev, 0x21, 9, 0x0200, (uint16_t)kbds[i].ifnum, 1)) != 0)
+        kprintf("xhci: port %s: the keyboard's lights are not set (%d)\n", where(kbds[i].dev), cc);
+      n++;
+    }
+  return n;
+}
+
 void xhci_poll(void)
 {
   static int busy;
