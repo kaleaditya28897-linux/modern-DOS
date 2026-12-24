@@ -685,6 +685,11 @@ void ohci_poll(void)
           ep_restart(e);
         break;
       }
+      /* done only when the endpoint has moved on: the controller writes
+         the transfer's words one by one, the condition code first */
+      if ((ed->head & ~0xfu) == ep_td_phys(e, e->head))
+        break;
+      len = t->cbp ? (int)(t->cbp - buf) : e->mps;
       if (cc)
       {
         ep_restart(e);

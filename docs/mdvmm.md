@@ -58,8 +58,8 @@ without it then.
   - `vm.c` - DOS sessions
   - `dma.c` - ISA DMA virtualization
   - `bios.c`, `rom.asm`, `fbcon.c`, `font.c` - virtual PC BIOS (UEFI boot)
-  - `pci.c`, `ahci.c`, `nvme.c` - PCI configuration space, device register
-    mappings, AHCI and NVMe disk drivers
+  - `pci.c`, `ahci.c`, `nvme.c`, `ide.c` - PCI configuration space, device
+    register mappings, AHCI, NVMe and IDE disk drivers
   - `xhci.c`, `usbkbd.c` - xHCI host controller, USB keyboards
   - `nobios.c` - stubs: the core in MDVMM.COM (64 KB .COM limit) is linked
     without the virtual BIOS and the drivers; BOOTX64.EFI has the full core
@@ -316,11 +316,18 @@ The core then sets up a PC (`bios.c`):
 - AHCI (`ahci.c`): every AHCI controller on PCI (class 01:06:01), every
   port with a SATA disk. Port takeover, IDENTIFY, READ/WRITE DMA (EXT),
   one command at a time, polled with interrupts off (the machine stops
-  during a transfer, as with a PIO BIOS).
+  during a transfer, as with a PIO BIOS). A controller the firmware's
+  setup has in "RAID" mode (class 01:04:00) is taken the same way if it
+  has AHCI's registers; a RAID set's disks then appear one by one.
 - NVMe (`nvme.c`): every NVMe controller (class 01:08:02): reset, admin
   queue, one I/O queue pair of 16 entries, polled. Each active namespace
   with 512-byte blocks becomes a hard disk (4K-block namespaces are
-  skipped). Disk order: AHCI ports first, then NVMe namespaces.
+  skipped).
+- IDE (`ide.c`): parallel ATA, and SATA controllers the setup has in
+  "IDE" mode (class 01:01): the disks at the task file ports (1F0h, 170h,
+  or the controller's own in native mode), sectors moved through the data
+  port (PIO), polled. LBA disks only; CD drives are left alone.
+- Disk order: AHCI ports first, then NVMe namespaces, then IDE.
 - Device registers are mapped uncached at EC000000h. Registers above
   4 GB (64-bit BARs, the usual case for NVMe) get 4 MB pages with PSE-36,
   which puts physical address bits 32-39 in the page directory entry; the
@@ -432,9 +439,9 @@ options can be passed in `QEMU_EXTRA`, for example `-d int,cpu_reset -D qemu.log
 `tests/uefi/run.sh` boots OVMF from a FAT ESP holding BOOTX64.EFI and the
 DOS image (HIMEMX, `DOS=HIGH`), runs the MDVMM test programs (V86CHK,
 XMSTEST, LFNTEST, DJTEST, DPMITEST, a second session with SESSTEST) and
-DISKTEST on a 64 MB AHCI disk as C: and a 96 MB NVMe disk as D: (MBR,
-FAT16; OVMF puts the NVMe registers above 4 GB). After QEMU exits both
-disks are checked from Linux: fsck, a 1 MB pattern file, FROMDOS.TXT. It
+DISKTEST on a 64 MB AHCI disk as C:, a 96 MB NVMe disk as D: and a 48 MB
+IDE disk as E: (MBR, FAT16; OVMF puts the NVMe registers above 4 GB).
+After QEMU exits the disks are checked from Linux: fsck, a 1 MB pattern file, FROMDOS.TXT. It
 also types a command at the FreeCOM prompt through QEMU `sendkey` and
 checks the echo in the COM1 mirror of the screen; a key held for 1.5 s
 must repeat. All keys go to a USB keyboard on an xHCI controller.

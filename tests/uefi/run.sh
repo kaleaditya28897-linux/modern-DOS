@@ -16,7 +16,9 @@
 #              Ctrl+Alt+F2/F1
 #   DISKTEST C - the AHCI hard disk (64 MB, MBR, FAT16) as drive C:
 #   DISKTEST D - the NVMe disk (96 MB, MBR, FAT16) as drive D:
-# Afterwards both disk images are checked from Linux: fsck, the 1 MB
+#   DISKTEST E - the IDE disk (48 MB, MBR, FAT16) as drive E: (the stick
+#              the machine starts from is the IDE slave, and F:)
+# Afterwards the disk images are checked from Linux: fsck, the 1 MB
 # file DISKTEST wrote, FROMDOS.TXT.
 # and leaves FreeCOM at its prompt, where the harness types (QEMU sendkey)
 #   ECHO Typed: aB3!~   ECHO R + x held for 1.5 s (repeat)   A:\POWEROFF
@@ -100,6 +102,9 @@ IF ERRORLEVEL 1 GOTO END
 DIR D:\
 A:\DISKTEST.EXE D
 IF ERRORLEVEL 1 GOTO END
+DIR E:\
+A:\DISKTEST.EXE E
+IF ERRORLEVEL 1 GOTO END
 DIR A:\ /W
 ECHO UEFI BOOT: success
 GOTO PROMPT
@@ -143,7 +148,7 @@ mcopy -i boot.img "$ROOT/mdvmm/build/SSHSLOT.COM" ::SSHSLOT.COM
 mcopy -i boot.img bg.bat ::BG.BAT
 mcopy -i boot.img disktest.exe ::DISKTEST.EXE
 
-echo "== building the hard disks (AHCI, NVMe)"
+echo "== building the hard disks (AHCI, NVMe, IDE)"
 # make_disk image sectors label: MBR with one FAT16 partition from 1MB on,
 # HELLO.TXT written by Linux
 make_disk() {
@@ -162,6 +167,7 @@ PY
 printf 'hello from linux\n' > hello.txt
 make_disk hd.img 131072 AHCIDISK
 make_disk nvme.img 196608 NVMEDISK
+make_disk ide.img 98304 IDEDISK
 printf 'hello from linux\n' > linux.txt
 mcopy -i boot.img linux.txt "::Created On Linux.txt"     # LFNTEST fixture
 
@@ -272,7 +278,8 @@ web_pid=$!
 desk_drv=$!
 [ -n "$HIGHONLY" ] && : > debug.log && : > serial.log
 [ -n "$HIGHONLY" ] || timeout --foreground 300 qemu-system-x86_64 -m 256 -bios "$OVMF" \
-  -drive file=esp.img,format=raw,if=ide -nic user,model=e1000 -display none \
+  -drive file=esp.img,format=raw,if=ide,index=1 -nic user,model=e1000 -display none \
+  -drive file=ide.img,format=raw,if=ide,index=0 \
   -device ahci,id=ahci -drive id=hd,file=hd.img,format=raw,if=none \
   -device ide-hd,drive=hd,bus=ahci.0 \
   -drive id=nv,file=nvme.img,format=raw,if=none \
@@ -297,7 +304,7 @@ for marker in "MDVMM core:" "bios: disk image" "fbcon:" "apic: virtual wire mode
               "DJGPP: 0 failures" "DPMI: 0 failures" "vm: session 1 ended" \
               "SESSIONS: 0 failures" "GFXTEST: text mode again" "ahci: port 0: QEMU HARDDISK" \
               "bios: hard disks are writable" \
-              "nvme: namespace 1: 96 MB" "DISKTEST: 0 failures" \
+              "nvme: namespace 1: 96 MB" "ide: primary master: QEMU HARDDISK, 48 MB" "DISKTEST: 0 failures" \
               "disk test on D:" "nic: .* (iPXE)" "Packet driver at INT 60h" "netchk: ARP reply from 10.0.2.2" "xhci: port [0-9]*: keyboard" "xhci: port [0-9]*: mouse" "mouse: first report" "bios: mouse driver installed" \
               "usbkbd: first key report"; do
   if grep -q "$marker" debug.log; then echo "  ok   log: $marker"; else
@@ -353,6 +360,7 @@ PY
 }
 check_disk hd.img C "AHCI disk"
 check_disk nvme.img D "NVMe disk"
+check_disk ide.img E "IDE disk"
 python3 "$ROOT/tests/gui/gfxcheck.py" gfx.ppm debug.log || fail=1
 python3 "$ROOT/tests/gui/mousecheck.py" debug.log mouse.ppm || fail=1
 python3 "$ROOT/tests/gui/wmcheck.py" debug.log wm.ppm || fail=1

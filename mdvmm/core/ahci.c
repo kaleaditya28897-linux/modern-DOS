@@ -257,6 +257,14 @@ static void found(int bus, int dev, int fn)
   hba = mmio_map(abar, 0x1100);
   if (!hba)
     return;
+  /* a controller in "RAID" mode: AHCI all the same, if it looks like it */
+  if ((pci_read32(bus, dev, fn, 0x08) >> 8) != 0x010601)
+  {
+    uint32_t vs = *(volatile uint32_t *)(hba + HBA_VS);
+    if (vs >> 16 != 1 || !*(volatile uint32_t *)(hba + HBA_PI))
+      return;
+    kprintf("ahci: controller %02x:%02x.%x is in RAID mode: its disks are taken one by one\n", bus, dev, fn);
+  }
   *(volatile uint32_t *)(hba + HBA_GHC) |= GHC_AE;
   *(volatile uint32_t *)(hba + HBA_GHC) &= ~2u;   /* no interrupts */
   pi = *(volatile uint32_t *)(hba + HBA_PI);
@@ -270,4 +278,5 @@ static void found(int bus, int dev, int fn)
 void ahci_init(void)
 {
   pci_scan(0x010601, found);            /* mass storage, SATA, AHCI 1.0 */
+  pci_scan(0x010400, found);            /* RAID: Intel's and AMD's SATA controllers set up so */
 }

@@ -257,6 +257,7 @@ uint32_t ext_phys(uint32_t a);
 uint32_t pci_read32(int bus, int dev, int fn, int reg);
 void pci_write32(int bus, int dev, int fn, int reg, uint32_t v);
 void pci_scan(uint32_t cls, void (*found)(int bus, int dev, int fn));
+void pci_scan_mask(uint32_t cls, uint32_t mask, void (*found)(int bus, int dev, int fn));
 void pci_enable(int bus, int dev, int fn);
 void *mmio_map(uint64_t phys, uint32_t size);
 int map_large(uint32_t lin, uint64_t phys, uint32_t flags);
@@ -285,6 +286,7 @@ struct disk {
 void disk_register(struct disk *d);
 void ahci_init(void);
 void nvme_init(void);
+void ide_init(void);
 
 /* xhci.c, usbkbd.c: USB keyboards */
 void xhci_init(void);

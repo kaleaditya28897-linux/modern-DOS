@@ -1656,6 +1656,7 @@ void bios_init(void)
   disk_init();
   ahci_init();
   nvme_init();
+  ide_init();                           /* last: disks on AHCI and NVMe keep their numbers */
   xhci_init();
   ehci_init();
   uhci_init();

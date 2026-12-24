@@ -24,7 +24,7 @@ Rufus in "DD image" mode), or burn it to a CD.
 On UEFI, MDVMM starts first and provides the PC BIOS that DOS expects:
 text console on the firmware's framebuffer (GOP, or UGA on older Apple
 firmware), keyboard (PS/2, or USB on xHCI, EHCI, UHCI and OHCI controllers, also
-behind hubs), USB mouse (INT 33h), timer, SATA (AHCI) and NVMe disks, VBE
+behind hubs), USB mouse (INT 33h), timer, SATA (AHCI, IDE mode) and NVMe disks, VBE
 graphics, extended memory for XMS. DOS then boots from \MDOS\BOOT.IMG (drive A:, a RAM
 copy: changes to A: are lost at reboot).
 

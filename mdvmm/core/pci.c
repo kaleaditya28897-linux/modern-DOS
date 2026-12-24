@@ -24,6 +24,12 @@ void pci_write32(int bus, int dev, int fn, int reg, uint32_t v)
    (24 bits); the firmware has numbered all buses */
 void pci_scan(uint32_t cls, void (*found)(int bus, int dev, int fn))
 {
+  pci_scan_mask(cls, 0xffffff, found);
+}
+
+/* the same, of class:subclass:progif only the bits in mask compared */
+void pci_scan_mask(uint32_t cls, uint32_t mask, void (*found)(int bus, int dev, int fn))
+{
   int bus, dev, fn;
 
   for (bus = 0; bus < 256; bus++)
@@ -37,7 +43,7 @@ void pci_scan(uint32_t cls, void (*found)(int bus, int dev, int fn))
             break;                      /* no device */
           continue;
         }
-        if (pci_read32(bus, dev, fn, 0x08) >> 8 == cls)
+        if (((pci_read32(bus, dev, fn, 0x08) >> 8) & mask) == cls)
           found(bus, dev, fn);
         if (fn == 0 && !(pci_read32(bus, dev, fn, 0x0c) & 0x00800000))
           break;                        /* single function device */
