@@ -694,7 +694,7 @@ static void ps2_leds(uint8_t locks)
     case 1:
       if (st & 2)
         return;
-      kprintf("kbd: PS/2 keyboard lights %02x%s\n", pending, kbd_ack_wait ? " (no answer from the keyboard)" : "");
+      kprintf("kbd: PS/2 keyboard lights %02x\n", pending);
       kbd_ack_wait = 1;
       outb(0x60, pending);
       sent = pending;
@@ -1716,6 +1716,7 @@ void bios_init(void)
   acpi_init();
   ide_init();                           /* last: disks on AHCI and NVMe keep their numbers */
   xhci_init();
+  xhci_disks();                         /* sticks: after the machine's own disks */
   ehci_init();
   uhci_init();
   ohci_init();

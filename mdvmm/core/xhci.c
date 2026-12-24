@@ -11,10 +11,14 @@
  * half) get such a ring for their status change endpoint. Devices may
  * come and go: a root port's change is an event, a hub's a report.
  *
+ * Sticks and disks (mass storage, "bulk only" transport, SCSI commands)
+ * that are there at the start become BIOS hard disks, after the machine's
+ * own; one that is pulled leaves a drive that fails.
+ *
  * No interrupts: the event ring is polled on every timer tick and from
  * INT 16h; a device that is plugged in is set up there too, which stops
- * the machine for a few tenths of a second. Not yet: keyboard LEDs. All
- * rings and contexts are pool pages (below 4GB).
+ * the machine for a few tenths of a second. All rings and contexts are
+ * pool pages (below 4GB).
  */
 #include "core.h"
 
@@ -25,6 +29,7 @@
 #define MAX_TIER     5                  /* hubs behind hubs: the route string's length */
 #define NBUF         8                  /* queued report transfers */
 #define MAX_IF       2                  /* HID interfaces used per device */
+#define MAX_MSC      4                  /* sticks and disks */
 
 /* capability registers */
 #define CAP_LENGTH   0x00
@@ -67,6 +72,7 @@
 #define TRB_CONFIG_EP    12
 #define TRB_EVALUATE     13
 #define TRB_RESET_EP     14
+#define TRB_STOP_EP      15
 #define TRB_SET_DEQ      16
 #define EV_TRANSFER  32
 #define EV_COMMAND   33
@@ -74,6 +80,7 @@
 
 #define CC_SUCCESS   1
 #define CC_SHORT     13
+#define CC_STALL     6
 
 struct ring {
   uint32_t phys;
@@ -123,12 +130,26 @@ struct hc {
   int xfer_done, xfer_cc, xfer_slot;
   uint32_t xfer_trb;                    /* the status stage */
   uint32_t xfer_left;
+  /* a stick's transfer that is waited for */
+  int bulk_done, bulk_cc, bulk_slot, bulk_dci;
+  uint32_t bulk_trb, bulk_left;
+};
+
+struct msc {                            /* mass storage, bulk only, SCSI commands */
+  struct dev *dev;                      /* 0: pulled */
+  int ifnum, epin, epout;               /* endpoint addresses */
+  struct ring rin, rout;
+  uint32_t page;                        /* command and status blocks */
+  uint32_t tag;
+  struct disk disk;
 };
 
 static struct hc hcs[MAX_HC];
 static struct kbd kbds[MAX_KBD];
 static struct dev devs[MAX_DEV];
-static int nhc, nkbd;
+static struct msc mscs[MAX_MSC];
+static int nhc, nkbd, nmsc;
+static int booting = 1;                 /* disks found now become BIOS drives */
 
 static uint32_t r32(volatile uint8_t *base, int r)
 {
@@ -264,6 +285,13 @@ static int events(struct hc *h)
         if (!kbds[i].halted)
           kbd_complete(&kbds[i], cc);
       }
+      else if ((int)slot == h->bulk_slot && (int)ep == h->bulk_dci &&
+               (e[0] == h->bulk_trb || (cc != CC_SUCCESS && cc != CC_SHORT)))
+      {
+        h->bulk_done = 1;
+        h->bulk_cc = (int)cc;
+        h->bulk_left = e[2] & 0xffffff;
+      }
       /* a control transfer ends with its status stage, or with an error
          (a short data stage may report itself before that) */
       else if (ep == 1 && (int)slot == h->xfer_slot &&
@@ -340,6 +368,190 @@ static int control(struct dev *d, uint8_t type, uint8_t req, uint16_t value, uin
     return 0;
   ep_restart(d, 1, &d->ep0);            /* a stall: the next transfer must not wait for nothing */
   return h->xfer_cc;
+}
+
+/* ---------------------------------------------------------------- */
+/* mass storage: sticks and disks ("bulk only" transport, SCSI)     */
+
+/* move `len` bytes; at[] has the address of every 4K of them. 0, or the
+   completion code (CC_STALL: the device refuses), or -1: no answer */
+static int bulk(struct msc *m, int in, const uint32_t *at, uint32_t len, uint32_t *left)
+{
+  struct dev *d = m->dev;
+  struct hc *h = d->hc;
+  struct ring *r = in ? &m->rin : &m->rout;
+  int dci = ((in ? m->epin : m->epout) & 0xf) * 2 + (in ? 1 : 0);
+  uint32_t off, i, id = (uint32_t)dci << 16 | (uint32_t)d->slot << 24;
+
+  h->bulk_done = 0;
+  h->bulk_slot = d->slot;
+  h->bulk_dci = dci;
+  h->bulk_trb = 0;
+  /* a transfer each: on the wire they are one, all but the last full */
+  for (off = 0; off < len; off += 4096)
+  {
+    uint32_t n = len - off < 4096 ? len - off : 4096, last = off + n >= len;
+    uint32_t trb = ring_push(r, at[off / 4096], 0, n, TRB_NORMAL << 10 | (last ? 1 << 5 | 1 << 2 : 0));
+    if (last)
+      h->bulk_trb = trb;
+  }
+  h->db[d->slot] = (uint32_t)dci;
+  for (i = 0; i < 10000000 && !h->bulk_done; i++)       /* ten seconds */
+  {
+    events(h);
+    if (!h->bulk_done)
+      udelay(1);
+  }
+  h->bulk_slot = 0;
+  if (!h->bulk_done)
+  {
+    command(h, 0, TRB_STOP_EP << 10 | id);
+    command(h, (r->phys + r->idx * 16) | r->cycle, TRB_SET_DEQ << 10 | id);
+    return -1;
+  }
+  if (h->bulk_cc == CC_SUCCESS || h->bulk_cc == CC_SHORT)
+  {
+    if (left)
+      *left = h->bulk_left;
+    return 0;
+  }
+  ep_restart(d, dci, r);                /* the endpoint stands */
+  if (h->bulk_cc == CC_STALL)           /* and the device's: both start anew */
+    control(d, 0x02, 1, 0, (uint16_t)(in ? m->epin : m->epout), 0);
+  return h->bulk_cc;
+}
+
+/* one SCSI command with its data; 0, 1: the device says it failed,
+   -1: it did not get through */
+static int scsi(struct msc *m, const uint8_t *cb, int cblen, int in, const uint32_t *at, uint32_t len)
+{
+  uint8_t *p = pool_ptr(m->page), *csw = p + 64;
+  uint32_t one, tag = ++m->tag;
+  int r, i;
+
+  if (!m->dev)
+    return -1;
+  memset(p, 0, 31);
+  p[0] = 'U'; p[1] = 'S'; p[2] = 'B'; p[3] = 'C';
+  p[4] = (uint8_t)tag; p[5] = (uint8_t)(tag >> 8); p[6] = (uint8_t)(tag >> 16); p[7] = (uint8_t)(tag >> 24);
+  p[8] = (uint8_t)len; p[9] = (uint8_t)(len >> 8); p[10] = (uint8_t)(len >> 16); p[11] = (uint8_t)(len >> 24);
+  p[12] = in ? 0x80 : 0;
+  p[14] = (uint8_t)cblen;
+  memcpy(p + 15, cb, (size_t)cblen);
+  one = m->page;
+  if (bulk(m, 0, &one, 31, 0))
+    goto reset;
+  if (len && (r = bulk(m, in, at, len, 0)) != 0 && r != CC_STALL)
+    goto reset;
+  one = m->page + 64;
+  for (i = 0; i < 2; i++)               /* the status; once more after a refusal */
+  {
+    memset(csw, 0, 13);
+    if ((r = bulk(m, 1, &one, 13, 0)) == 0)
+      break;
+    if (r != CC_STALL)
+      goto reset;
+  }
+  if (r || csw[0] != 'U' || csw[1] != 'S' || csw[2] != 'B' || csw[3] != 'S' ||
+      csw[4] != (uint8_t)tag || csw[5] != (uint8_t)(tag >> 8) || csw[12] > 1)
+    goto reset;
+  return csw[12];
+
+reset:
+  if (m->dev)                           /* "bulk only mass storage reset" */
+    control(m->dev, 0x21, 0xff, 0, (uint16_t)m->ifnum, 0);
+  return -1;
+}
+
+static int msc_sense(struct msc *m)
+{
+  static const uint8_t cb[6] = { 0x03, 0, 0, 0, 18, 0 };
+  uint32_t at = m->page + 128;
+
+  return scsi(m, cb, 6, 1, &at, 18);
+}
+
+static int msc_rw(struct disk *k, uint64_t lba, uint32_t n, const uint32_t *pages, int write)
+{
+  struct msc *m = k->drv;
+  uint8_t cb[10] = { 0 };
+  int r, try;
+
+  if (!n || n > DISK_MAX_SECTORS || lba + n > k->sectors)
+    return 0x04;
+  if (!m->dev)
+    return 0x80;                        /* pulled */
+  cb[0] = write ? 0x2a : 0x28;
+  cb[2] = (uint8_t)(lba >> 24); cb[3] = (uint8_t)(lba >> 16); cb[4] = (uint8_t)(lba >> 8); cb[5] = (uint8_t)lba;
+  cb[7] = (uint8_t)(n >> 8); cb[8] = (uint8_t)n;
+  for (try = 0; try < 3; try++)
+  {
+    if ((r = scsi(m, cb, 10, !write, pages, n * 512)) == 0)
+      return 0;
+    if (r > 0)
+      msc_sense(m);                     /* why; and it is forgotten */
+  }
+  kprintf("xhci: %s: %s of %u sectors at %u failed\n", k->model, write ? "write" : "read", n, (uint32_t)lba);
+  return write ? 0x03 : 0x10;
+}
+
+static int msc_flush(struct disk *k)
+{
+  static const uint8_t cb[10] = { 0x35 };
+
+  scsi(k->drv, cb, 10, 0, 0, 0);        /* a stick without a cache refuses: as well */
+  return 0;
+}
+
+/* what the device is, and how large; 1 if it is a disk DOS can use */
+static int msc_start(struct msc *m)
+{
+  static const uint8_t inquiry[6] = { 0x12, 0, 0, 0, 36, 0 }, ready[6] = { 0 }, capacity[10] = { 0x25 };
+  uint8_t *b = (uint8_t *)pool_ptr(m->page) + 128;
+  uint32_t at = m->page + 128, last, size;
+  int i;
+
+  if (scsi(m, inquiry, 6, 1, &at, 36))
+    return 0;
+  for (i = 0; i < 24; i++)
+    m->disk.model[i] = (char)(b[8 + i] >= 32 && b[8 + i] < 127 ? b[8 + i] : ' ');
+  for (i = 24; i > 0 && m->disk.model[i - 1] == ' '; i--)
+    ;
+  m->disk.model[i] = 0;
+  if (b[0] & 0x1f)
+    return 0;                           /* a CD drive, a card reader's odd end */
+  for (i = 0; i < 50 && scsi(m, ready, 6, 0, 0, 0); i++)   /* a stick takes its time; a reader may be empty */
+  {
+    if (!m->dev || msc_sense(m) < 0)
+      return 0;
+    udelay(100000);
+  }
+  if (i == 50 || scsi(m, capacity, 10, 1, &at, 8))
+    return 0;
+  last = (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
+  size = (uint32_t)b[4] << 24 | (uint32_t)b[5] << 16 | (uint32_t)b[6] << 8 | b[7];
+  if (size != 512 || !last || last == 0xffffffffu)
+  {
+    kprintf("xhci: %s: blocks of %u bytes, or too large: not used\n", m->disk.model, size);
+    return 0;
+  }
+  m->disk.sectors = (uint64_t)last + 1;
+  m->disk.drv = m;
+  m->disk.rw = msc_rw;
+  m->disk.flush = msc_flush;
+  return 1;
+}
+
+/* the sticks and disks found at the start become BIOS drives (after the
+   machine's own disks) */
+void xhci_disks(void)
+{
+  int i;
+
+  for (i = 0; i < nmsc; i++)
+    if (mscs[i].dev && mscs[i].disk.sectors)
+      disk_register(&mscs[i].disk);
+  booting = 0;
 }
 
 /* ---------------------------------------------------------------- */
@@ -425,6 +637,14 @@ static void remove_device(struct dev *d)
     page_free(kbds[i].bufs);
   }
   nkbd = j;
+  for (i = 0; i < nmsc; i++)            /* a disk: its drive stays, and fails */
+    if (mscs[i].dev == d)
+    {
+      kprintf("xhci: %s: pulled\n", mscs[i].disk.model);
+      mscs[i].dev = 0;
+      page_free(mscs[i].rin.phys);
+      page_free(mscs[i].rout.phys);
+    }
   command(h, 0, TRB_DISABLE_SLOT << 10 | (uint32_t)d->slot << 24);
   ((uint32_t *)pool_ptr(h->dcbaa))[d->slot * 2] = 0;
   if (d->out)
@@ -454,6 +674,7 @@ static void new_device(struct hc *h, int parent, uint32_t port, uint32_t speed)
   uint32_t *c, mps, cfgval, settle = 0;
   struct kbd *k;
   int slot, cc, off, total, nif = 0, cur = -1, i, n, maxdci = 1, hub = 0;
+  int ms_if = -1, ms_in = 0, ms_out = 0, ms_mps = 0;
 
   for (i = 0; i < MAX_DEV && !d; i++)
     if (!devs[i].slot)
@@ -539,6 +760,19 @@ static void new_device(struct hc *h, int parent, uint32_t port, uint32_t speed)
         ifs[cur].kind = b[off + 7] == 2 ? MOUSE : KBD;
         ifs[cur].ep = 0;
       }
+      else if (ms_if < 0 && b[off + 5] == 8 && b[off + 6] == 6 && b[off + 7] == 0x50 && !b[off + 3])
+      {
+        ms_if = b[off + 2];             /* mass storage, SCSI, bulk only */
+        cur = -2;
+      }
+    }
+    else if (b[off + 1] == 5 && off + 7 <= total && cur == -2 && (b[off + 3] & 3) == 2)   /* bulk */
+    {
+      if ((b[off + 2] & 0x80) && !ms_in)
+        ms_in = b[off + 2];
+      else if (!(b[off + 2] & 0x80) && !ms_out)
+        ms_out = b[off + 2];
+      ms_mps = (b[off + 4] | b[off + 5] << 8) & 0x7ff;
     }
     else if (b[off + 1] == 5 && off + 7 <= total && cur >= 0 && !ifs[cur].ep &&
              (b[off + 2] & 0x80) && (b[off + 3] & 3) == 3)       /* interrupt IN */
@@ -557,6 +791,66 @@ static void new_device(struct hc *h, int parent, uint32_t port, uint32_t speed)
   {
     kprintf("xhci: port %s: %s\n", where(d), speed >= 4 ?
             "USB 3 hub, used through its USB 2 half" : "hub too far down, ignored");
+    return;
+  }
+  if (!nif && !hub && ms_if >= 0 && ms_in && ms_out && ms_mps)
+  {
+    struct msc *m = 0;
+    int din = (ms_in & 0xf) * 2 + 1, dout = (ms_out & 0xf) * 2;
+
+    for (i = 0; i < nmsc && !m; i++)    /* a place: a new one, or a pulled disk's at the start */
+      if (!mscs[i].dev && booting)
+        m = &mscs[i];
+    if (!m && nmsc < MAX_MSC && booting)
+      m = &mscs[nmsc++];
+    if (!m)
+    {
+      kprintf("xhci: port %s: a disk; it becomes a drive at the next start\n", where(d));
+      return;
+    }
+    if (control(d, 0x00, 9, (uint16_t)cfgval, 0, 0))
+      goto drop;
+    memset(m, 0, sizeof(*m));
+    if (!ring_init(&m->rin))
+      goto drop;
+    if (!ring_init(&m->rout))
+    {
+      page_free(m->rin.phys);
+      goto drop;
+    }
+    if (!m->page && !(m->page = page_alloc()))
+    {
+      page_free(m->rin.phys);
+      page_free(m->rout.phys);
+      goto drop;
+    }
+    m->ifnum = ms_if;
+    m->epin = ms_in;
+    m->epout = ms_out;
+    memset(pool_ptr(h->in), 0, 4096);
+    ctx(h->in, h, 0)[1] = 1u | 1u << din | 1u << dout;
+    c = ctx(h->in, h, din + 1);
+    c[1] = 3u << 1 | 6u << 3 | (uint32_t)ms_mps << 16;   /* CErr 3, bulk IN */
+    c[2] = m->rin.phys | 1;
+    c[4] = 3072;
+    c = ctx(h->in, h, dout + 1);
+    c[1] = 3u << 1 | 2u << 3 | (uint32_t)ms_mps << 16;   /* bulk OUT */
+    c[2] = m->rout.phys | 1;
+    c[4] = 3072;
+    slot_ctx(d, ctx(h->in, h, 1), din > dout ? din : dout);
+    m->dev = d;
+    if ((cc = command(h, h->in, TRB_CONFIG_EP << 10 | (uint32_t)slot << 24)) != CC_SUCCESS)
+    {
+      kprintf("xhci: port %s: configure endpoint failed (%d)\n", where(d), cc);
+      goto drop;                        /* (frees the rings: the disk is its device's) */
+    }
+    if (!msc_start(m))
+    {
+      kprintf("xhci: port %s: mass storage, not a disk that can be used (%s)\n", where(d), m->disk.model);
+      goto drop;
+    }
+    kprintf("xhci: port %s: disk %s, %u MB (speed %u, slot %d)\n", where(d), m->disk.model,
+            (uint32_t)(m->disk.sectors >> 11), speed, slot);
     return;
   }
   if (!nif || nkbd + nif > MAX_KBD)

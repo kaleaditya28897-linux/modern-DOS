@@ -327,7 +327,11 @@ The core then sets up a PC (`bios.c`):
   "IDE" mode (class 01:01): the disks at the task file ports (1F0h, 170h,
   or the controller's own in native mode), sectors moved through the data
   port (PIO), polled. LBA disks only; CD drives are left alone.
-- Disk order: AHCI ports first, then NVMe namespaces, then IDE.
+- USB sticks and disks on xHCI controllers (`xhci.c`: mass storage, bulk
+  only transport, SCSI READ/WRITE(10), 512-byte blocks) that are plugged
+  in at the start. So a system started from a stick has the stick as a
+  drive. Not on EHCI, UHCI or OHCI controllers.
+- Disk order: AHCI ports first, then NVMe namespaces, then IDE, then USB.
 - Device registers are mapped uncached at EC000000h. Registers above
   4 GB (64-bit BARs, the usual case for NVMe) get 4 MB pages with PSE-36,
   which puts physical address bits 32-39 in the page directory entry; the
@@ -443,7 +447,8 @@ options can be passed in `QEMU_EXTRA`, for example `-d int,cpu_reset -D qemu.log
 DOS image (HIMEMX, `DOS=HIGH`), runs the MDVMM test programs (V86CHK,
 XMSTEST, LFNTEST, DJTEST, DPMITEST, a second session with SESSTEST) and
 DISKTEST on a 64 MB AHCI disk as C:, a 96 MB NVMe disk as D: and a 48 MB
-IDE disk as E: (MBR, FAT16; OVMF puts the NVMe registers above 4 GB).
+IDE disk as E: and a 40 MB USB disk on xHCI as G: (MBR, FAT16; OVMF puts
+the NVMe registers above 4 GB).
 After QEMU exits the disks are checked from Linux: fsck, a 1 MB pattern file, FROMDOS.TXT. It
 also types a command at the FreeCOM prompt through QEMU `sendkey` and
 checks the echo in the COM1 mirror of the screen; a key held for 1.5 s

@@ -296,6 +296,7 @@ void ide_init(void);
 /* xhci.c, usbkbd.c: USB keyboards */
 void xhci_init(void);
 void xhci_poll(void);
+void xhci_disks(void);                  /* its sticks and disks: BIOS drives */
 void ehci_init(void);                   /* before uhci_init */
 void ehci_poll(void);
 void uhci_init(void);
