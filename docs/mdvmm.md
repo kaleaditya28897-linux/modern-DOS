@@ -402,8 +402,8 @@ BIOS does, and loads the kernel.
   machines have the built-in hub in between).
 - UEFI boot: the boot floppy is a RAM copy of the image (writes are
   lost; hard disks are real); USB keyboards and mice in boot protocol
-  only; a USB keyboard's lights follow the lock keys of the session at
-  the keyboard, a PS/2 keyboard's stay as they are; of the VGA modes text, mode 13h (320x200, 256
+  only; a keyboard's lights (USB or PS/2) follow the lock keys of the
+  session at the keyboard; of the VGA modes text, mode 13h (320x200, 256
   colours), the VESA modes of 256 and more colours up to 1024x768, mode 13h's unchained relatives ("mode X": four planes, page
   flipping, 320x240, 360 pixels wide) and the 16 colour modes 0Dh, 0Eh, 10h and 12h (up to
   640x480; palette registers of the attribute controller, BIOS pixels and

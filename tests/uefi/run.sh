@@ -304,7 +304,7 @@ for marker in "MDVMM core:" "bios: disk image" "fbcon:" "apic: virtual wire mode
               "DJGPP: 0 failures" "DPMI: 0 failures" "vm: session 1 ended" \
               "SESSIONS: 0 failures" "GFXTEST: text mode again" "ahci: port 0: QEMU HARDDISK" \
               "bios: hard disks are writable" \
-              "nvme: namespace 1: 96 MB" "ide: primary master: QEMU HARDDISK, 48 MB" "DISKTEST: 0 failures" \
+              "nvme: namespace 1: 96 MB" "ide: primary master: QEMU HARDDISK, 48 MB" "kbd: PS/2 keyboard lights 02.$" "DISKTEST: 0 failures" \
               "disk test on D:" "nic: .* (iPXE)" "Packet driver at INT 60h" "netchk: ARP reply from 10.0.2.2" "xhci: port [0-9]*: keyboard" "xhci: port [0-9]*: mouse" "mouse: first report" "bios: mouse driver installed" \
               "usbkbd: first key report"; do
   if grep -q "$marker" debug.log; then echo "  ok   log: $marker"; else

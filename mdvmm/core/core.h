@@ -213,6 +213,8 @@ void v86_vector_set(int psp, uint8_t vec);
 void v86_vectors_end(int psp, int resident);
 void v86_bp_return(struct frame *f, int hw);
 int vm_has_focus(void);
+extern int kbd_ack_wait;                /* answers awaited from the PS/2 keyboard */
+int vm_kbc_planted(void);
 uint8_t *vm_focus_bda(void);
 extern int vm_hold;
 

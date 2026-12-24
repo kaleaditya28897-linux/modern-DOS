@@ -669,12 +669,55 @@ static void __attribute__((noreturn)) reboot(void)
     __asm__ volatile("cli; hlt");
 }
 
+/* The PS/2 keyboard's lights follow the lock keys: "set indicators"
+   (EDh) on one timer tick, the lights on the next, the keyboard's two
+   answers taken out of the keystrokes (vm.c). No keyboard, no
+   controller: nothing comes of it. */
+static void ps2_leds(uint8_t locks)
+{
+  static uint8_t sent = 0xff, pending;
+  static int state;
+  uint8_t want = (uint8_t)(locks >> 4 & 7), st = inb(0x64);   /* scroll 1, num 2, caps 4 */
+
+  if (st == 0xff || vm_kbc_planted())
+    return;
+  switch (state)
+  {
+    case 0:
+      if (want == sent || (st & 2))
+        return;
+      pending = want;
+      kbd_ack_wait = 1;
+      outb(0x60, 0xed);
+      state = 1;
+      return;
+    case 1:
+      if (st & 2)
+        return;
+      kprintf("kbd: PS/2 keyboard lights %02x%s\n", pending, kbd_ack_wait ? " (no answer from the keyboard)" : "");
+      kbd_ack_wait = 1;
+      outb(0x60, pending);
+      sent = pending;
+      state = 2;
+      return;
+    default:
+      kbd_ack_wait = 0;
+      state = 0;
+  }
+}
+
 static void kbd_scancode(uint8_t sc)
 {
   uint8_t flags = BDA8(0x17), code = sc & 0x7f;
   int up = sc & 0x80, e0 = kb_e0, shift, ctrl, alt;
   uint8_t ascii = 0, scan = code;
 
+  if (sc == 0xfa || sc == 0xfe)         /* the keyboard's answer to a command: no key */
+  {
+    if (kbd_ack_wait)
+      kbd_ack_wait--;
+    return;
+  }
   kb_e0 = 0;
   if (sc == 0xe0 || sc == 0xe1)
   {
@@ -1521,7 +1564,10 @@ int bios_bp(struct frame *f, uint16_t ip)
     }
     usbkbd_tick();
     if (vm_has_focus())                 /* the lights follow the session at the keyboard */
+    {
       usbkbd_leds(BDA8(0x17));
+      ps2_leds(BDA8(0x17));
+    }
     fbcon_update();
     vga_tick();
     f->eip++;

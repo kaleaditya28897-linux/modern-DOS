@@ -542,6 +542,23 @@ static void kq_put(int n, uint8_t sc)
    takes it first). No controller (USB keyboards only): nothing to do,
    the handler then reads nothing of use. */
 
+/* The keyboard's answer (FAh, or FEh) to a command the monitor sent it
+   (its lights, bios.c) is no keystroke. */
+int kbd_ack_wait;
+
+static int kbd_ack(uint8_t b)
+{
+  if (!kbd_ack_wait || (b != 0xfa && b != 0xfe))
+    return 0;
+  kbd_ack_wait--;
+  return 1;
+}
+
+int vm_kbc_planted(void)
+{
+  return kbc_planted;
+}
+
 static void kbc_ready(void)
 {
   int i;
@@ -564,6 +581,8 @@ static int kbc_plant(uint8_t sc)
   for (i = 0; i < 16 && ((st = inb(0x64)) & 0x21) == 0x01; i++)
   {
     uint8_t b = inb(0x60);
+    if (kbd_ack(b))
+      continue;
     switch (b & 0x7f)
     {
       case 0x1d: kbd_ctrl = !(b & 0x80); break;
@@ -831,6 +850,8 @@ int vm_kbd(struct frame *f, int inject)
   sc = inb(0x60);
   outb(0x20, 0x61);                     /* EOI IRQ1 ourselves */
   vm1.pending &= ~2u;
+  if (kbd_ack(sc))
+    return 1;
   switch (sc & 0x7f)
   {
     case 0x1d: kbd_ctrl = !(sc & 0x80); break;

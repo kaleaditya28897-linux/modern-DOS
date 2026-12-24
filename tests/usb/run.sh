@@ -104,7 +104,11 @@ PY
     if grep -aq "$m" debug.log; then echo "  ok   $name: $m"; else
       echo "  FAIL $name: log lacks '$m'"; fail=1; fi
   done
-  if grep -aq "^usbkbd: lights 03" debug.log && [ "$(grep -a "^usbkbd: lights" debug.log | tail -1 | tr -d '\r')" = "usbkbd: lights 01" ] &&
+  if [ "${name%% *}" = "PS/2" ]; then
+    if [ "$(grep -a "^kbd: PS/2 keyboard lights" debug.log | tr -d '\r' | tr '\n' ';')" = "kbd: PS/2 keyboard lights 02;kbd: PS/2 keyboard lights 06;kbd: PS/2 keyboard lights 02;" ]; then
+      echo "  ok   $name: Caps Lock switches the keyboard's light on and off"; else
+      echo "  FAIL $name: the keyboard's lights"; fail=1; grep -a "^kbd: PS/2" debug.log | sed 's/^/       /'; fi
+  elif grep -aq "^usbkbd: lights 03" debug.log && [ "$(grep -a "^usbkbd: lights" debug.log | tail -1 | tr -d '\r')" = "usbkbd: lights 01" ] &&
      ! grep -aq "lights are not set" debug.log; then
     echo "  ok   $name: Caps Lock switches the keyboard's light on and off"; else
     echo "  FAIL $name: the keyboard's lights"; fail=1; fi
@@ -116,6 +120,8 @@ PY
     grep -a "^usbkbd\|^kbd:\|PANIC" debug.log | head -5 | sed 's/^/       monitor: /'; fi
 }
 
+run "PS/2 keyboard (no USB)" "kbd: PS/2 keyboard lights 02" \
+  -drive file=esp.img,format=raw,if=ide
 run "UHCI" "uhci: controller 0 port [12]: keyboard|uhci: controller 0 port [12]: mouse" \
   -drive file=esp.img,format=raw,if=ide \
   -device piix3-usb-uhci,id=u -device usb-kbd,bus=u.0,port=1 -device usb-mouse,bus=u.0,port=2
