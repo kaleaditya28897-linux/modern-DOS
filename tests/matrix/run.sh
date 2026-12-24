@@ -139,12 +139,22 @@ PY
     grep -a "^nic\|^ipxe\|^vm: session\|^vm: int\|^sshd" debug.log | tail -24 | sed 's/^/       monitor: /'
   fi
   grep -a "cannot be loaded" debug.log | head -3 | sed 's/^/       note: /'
+  case "$name" in
+  UEFI*NVMe*|UEFI*UHCI*)                # the power button (ACPI's fixed one), which the monitor watches
+    python3 -c 'import socket,time; s=socket.socket(socket.AF_UNIX); s.connect("mon.sock"); s.sendall(b"system_powerdown\n"); time.sleep(1)' 2>/dev/null || true
+    for i in $(seq 1 20); do kill -0 $QPID 2>/dev/null || break; sleep 1; done
+    if kill -0 $QPID 2>/dev/null; then bad "$name: the power button leaves the machine on"
+      grep -a "^acpi" debug.log | sed 's/^/       monitor: /'
+    elif grep -aq "acpi: the power button was pressed" debug.log; then ok "$name: the power button switches the machine off"
+    else bad "$name: off, but not by the monitor"; fi ;;
+  *)
   # the machine is switched off by a DOS program: APM, which on UEFI is the monitor's (ACPI)
   timeout 30 ssh "${OPTS[@]}" -p $PORT dos@127.0.0.1 "MDSYS POWEROFF" > out.txt 2>&1 || true
   for i in $(seq 1 20); do kill -0 $QPID 2>/dev/null || break; sleep 1; done
   if kill -0 $QPID 2>/dev/null; then bad "$name: MDSYS POWEROFF leaves the machine on"; tr -d '\r' < out.txt | head -3 | sed 's/^/       /'
     grep -a "^acpi" debug.log | sed 's/^/       monitor: /'
-  else ok "$name: MDSYS POWEROFF switches the machine off"; fi
+  else ok "$name: MDSYS POWEROFF switches the machine off"; fi ;;
+  esac
   [ -z "${KEEPLOG:-}" ] || cp debug.log "$ROOT/_output/matrix-debug.log"
   kill $QPID 2>/dev/null || true; wait $QPID 2>/dev/null || true
 }

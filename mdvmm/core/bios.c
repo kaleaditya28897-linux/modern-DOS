@@ -1320,12 +1320,19 @@ static void int1a(struct frame *f)
 
 /* ---------------------------------------------------------------- */
 
+static void disks_flush(void)
+{
+  int i;
+
+  for (i = 0; i < nhd; i++)
+    if (hds[i]->flush)
+      hds[i]->flush(hds[i]);
+}
+
 /* INT 15h AH=53h: APM 1.2, as far as a desktop without a battery goes.
    DOS programs switch the machine off with it (FDAPM, SHUTDOWN...). */
 static void apm(struct frame *f)
 {
-  int i;
-
   switch (AL(f))
   {
     case 0x00:                          /* installation check */
@@ -1341,9 +1348,7 @@ static void apm(struct frame *f)
     case 0x07:                          /* set power state */
       if (BX(f) == 0x0001 && CX(f) == 0x0003)           /* all devices: off */
       {
-        for (i = 0; i < nhd; i++)
-          if (hds[i]->flush)
-            hds[i]->flush(hds[i]);
+        disks_flush();
         acpi_poweroff();
       }
       AH(f) = 0x60;                     /* cannot enter that state */
@@ -1508,6 +1513,12 @@ int bios_bp(struct frame *f, uint16_t ip)
         machine_reset();
       }
     }
+    if (acpi_button())
+    {
+      kprintf("acpi: the power button was pressed\n");
+      disks_flush();
+      acpi_poweroff();
+    }
     usbkbd_tick();
     if (vm_has_focus())                 /* the lights follow the session at the keyboard */
       usbkbd_leds(BDA8(0x17));
@@ -1656,6 +1667,7 @@ void bios_init(void)
   disk_init();
   ahci_init();
   nvme_init();
+  acpi_init();
   ide_init();                           /* last: disks on AHCI and NVMe keep their numbers */
   xhci_init();
   ehci_init();

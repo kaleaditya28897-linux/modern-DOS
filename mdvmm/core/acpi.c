@@ -85,17 +85,25 @@ static int find_s5(const uint8_t *t, uint32_t *a, uint32_t *b)
   return 0;
 }
 
-/* switch the machine off; returns if that cannot be done */
-void acpi_poweroff(void)
-{
-  const uint8_t *rsdp, *root, *fadt = 0, *t;
-  uint32_t n, i, step, typa = 0, typb = 0, pm1a, pm1b, flen;
-  int have = 0, ms;
+static const uint8_t *fadt;             /* the fixed description table */
+static uint32_t flen, typa, typb;       /* its length; the sleep type for "off" */
+static int have_s5;
+static uint16_t pm1_sts;                /* the status register with the power button's bit */
 
+/* find the tables, once; 1 if the fixed description table is there */
+static int tables(void)
+{
+  static int looked;
+  const uint8_t *rsdp, *root, *t;
+  uint32_t n, i, step;
+
+  if (looked)
+    return fadt != 0;
+  looked = 1;
   if (!boot.rsdp || !(rsdp = mmio_map(boot.rsdp, 36)) || memcmp(rsdp, "RSD PTR ", 8))
   {
     kprintf("acpi: no tables\n");
-    return;
+    return 0;
   }
   if (rsdp[15] >= 2 && rd64(rsdp + 24) && !(rd64(rsdp + 24) >> 32) && (root = table(rd64(rsdp + 24))))
     step = 8;                           /* XSDT */
@@ -104,29 +112,43 @@ void acpi_poweroff(void)
   else
   {
     kprintf("acpi: no root table\n");
-    return;
+    return 0;
   }
   n = (rd32(root + 4) - 36) / step;
   for (i = 0; i < n && i < 64; i++)
   {
     uint64_t at = step == 8 ? rd64(root + 36 + i * 8) : rd32(root + 36 + i * 4);
-    if (!(t = table(at)))
+    const uint8_t *h = mmio_map(at >> 32 ? 0 : at, 8);
+
+    if (!at || at >> 32 || !h)
       continue;
-    if (!memcmp(t, "FACP", 4))
-      fadt = t;
-    else if (!memcmp(t, "SSDT", 4) && !have)
-      have = find_s5(t, &typa, &typb);
+    if (!memcmp(h, "FACP", 4))
+      fadt = table(at);
+    else if (!memcmp(h, "SSDT", 4) && !have_s5 && (t = table(at)))
+      have_s5 = find_s5(t, &typa, &typb);
   }
   if (!fadt)
   {
     kprintf("acpi: no fixed description table\n");
-    return;
+    return 0;
   }
   flen = rd32(fadt + 4);
   t = table(flen >= 148 && rd64(fadt + 140) && !(rd64(fadt + 140) >> 32) ? rd64(fadt + 140) : rd32(fadt + 40));
   if (t && find_s5(t, &typa, &typb))    /* the DSDT's word counts */
-    have = 1;
-  if (!have)
+    have_s5 = 1;
+  return 1;
+}
+
+/* switch the machine off; returns if that cannot be done */
+void acpi_poweroff(void)
+{
+  const uint8_t *t;
+  uint32_t pm1a, pm1b;
+  int ms;
+
+  if (!tables())
+    return;
+  if (!have_s5)
   {
     kprintf("acpi: no _S5 package: the sleep type for \"off\" is not known\n");
     return;
@@ -162,4 +184,47 @@ void acpi_poweroff(void)
   }
   udelay(2000000);
   kprintf("acpi: the machine is still on\n");
+}
+
+/* restart the machine through the reset register, where the tables name
+   one; returns if there is none or it does nothing */
+void acpi_reset(void)
+{
+  volatile uint8_t *m;
+  uint64_t at;
+
+  if (!tables() || flen < 129 || !(rd32(fadt + 112) & (1u << 10)) || !(at = rd64(fadt + 120)))
+    return;
+  if (fadt[116] == 1)                   /* a port */
+    outb((uint16_t)at, fadt[128]);
+  else if (fadt[116] == 0 && (m = mmio_map(at, 1)) != 0)
+    *m = fadt[128];
+  else
+    return;
+  udelay(100000);
+}
+
+/* The power button, where it is the fixed one (a bit of the first status
+   register): nobody else listens to it here, so a press would do nothing
+   short of the four seconds that cut the power. */
+void acpi_init(void)
+{
+  if (!tables() || (rd32(fadt + 112) & (1u << 4)) || !rd32(fadt + 56) || fadt[88] < 4)
+    return;                             /* no tables, or the button is not of that kind */
+  pm1_sts = (uint16_t)rd32(fadt + 56);
+  outw(pm1_sts, 0x0100);                /* a press from before does not count */
+  /* its event enabled, and no other: some machines (and QEMU) do not set
+     the status bit otherwise. The interrupt that comes with it is not
+     waited for; it ends when the tick clears the bit. */
+  outw((uint16_t)(pm1_sts + fadt[88] / 2), 0x0100);
+  kprintf("acpi: the power button switches the machine off (status register %x)\n", pm1_sts);
+}
+
+/* timer tick: 1 if the power button was pressed */
+int acpi_button(void)
+{
+  if (!pm1_sts || !(inw(pm1_sts) & 0x0100))
+    return 0;
+  outw(pm1_sts, 0x0100);
+  return 1;
 }

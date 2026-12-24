@@ -377,7 +377,10 @@ The core then sets up a PC (`bios.c`):
   goes the ACPI way (`acpi.c`): the power management control registers
   from the fixed description table, the sleep type from the `_S5` package,
   found as bytes in the DSDT or an SSDT (no AML is run); the sleep control
-  register on hardware reduced machines.
+  register on hardware reduced machines. The power button, where it is
+  ACPI's fixed one (a bit of the first status register, looked at on
+  every timer tick), does the same. A restart tries the tables' reset
+  register first.
 
 Finally the boot sector of the disk image is started at 0000:7C00, as a
 BIOS does, and loads the kernel.

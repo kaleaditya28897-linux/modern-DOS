@@ -237,6 +237,9 @@ int bios_bp(struct frame *f, uint16_t ip);
 int bios_mouse_install(void);
 void apic_setup(void);
 void timer_selftest(void);
+void acpi_init(void);
+int acpi_button(void);
+void acpi_reset(void);                          /* returns if it cannot; a stub on DOS boots */
 void acpi_poweroff(void);                       /* returns if it cannot (acpi.c) */
 int pit_port_in(uint16_t port, uint8_t *v);     /* the HPET as the 8254 (apic.c) */
 int pit_port_out(uint16_t port, uint8_t v);

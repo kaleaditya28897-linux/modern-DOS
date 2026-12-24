@@ -132,3 +132,7 @@ uint32_t fb_page_flags(uint32_t phys)
   (void)phys;
   return 0;
 }
+
+void acpi_reset(void)
+{
+}

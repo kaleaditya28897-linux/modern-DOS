@@ -136,6 +136,7 @@ void machine_reset(void)
   static const struct { uint16_t limit; uint32_t base; } __attribute__((packed)) no_idt = { 0, 0 };
 
   __asm__ volatile("cli");
+  acpi_reset();                         /* where the machine's tables name a way */
   outb(0xcf9, 0x02);
   udelay(50);
   outb(0xcf9, 0x06);
