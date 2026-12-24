@@ -57,7 +57,7 @@ fail=0
 run() {   # run name "log markers|..." -- qemu args
   local name=$1 markers=$2; shift 2
   rm -f debug.log serial.log mon.sock
-  PLUG=$PLUG python3 - <<'PY' &
+  PLUG=$PLUG KEYS=$KEYS python3 - <<'PY' &
 import os, socket, time
 def text(path):
     try:
@@ -80,6 +80,9 @@ try:
         time.sleep(1)
     if os.environ.get("PLUG"):
         time.sleep(6)                   # UHCI root ports are looked at every few seconds
+    for c in os.environ.get("KEYS", ""):  # first: what the case wants typed
+        s.sendall(("sendkey %s\n" % key(c)).encode())
+        time.sleep(0.25)
     for c in ("caps_lock", "caps_lock"):    # the light on, and off again
         s.sendall(("sendkey %s\n" % c).encode())
         time.sleep(0.5)
@@ -158,6 +161,18 @@ run "EHCI with an OHCI companion" "ehci: controller at .* left to its companions
   -drive file=esp.img,format=raw,if=ide \
   -device ich9-usb-ehci1,id=e -device pci-ohci,masterbus=e.0,firstport=0,num-ports=6 \
   -device usb-kbd,bus=e.0,port=1 -device usb-mouse,bus=e.0,port=2
+# a stick that is a DOS drive is pulled: the machine goes on. (The drive is not
+# read here: it fails with "drive not ready", and FreeCOM at its prompt halts on
+# every answer to that but Retry.)
+cp esp.img stick2.img
+PLUG="device_del s" \
+run "xHCI, a stick is pulled" "xhci: port [0-9]*: disk QEMU|xhci: QEMU.*: pulled" \
+  -drive file=esp.img,format=raw,if=ide -drive if=none,id=sd,format=raw,file=stick2.img \
+  -device qemu-xhci,id=x -device usb-kbd,bus=x.0 -device usb-storage,bus=x.0,drive=sd,id=s
+PLUG="device_del s" \
+run "EHCI alone, a stick is pulled" "ehci: controller 0 port 0[0-9]: disk QEMU|ehci: QEMU.*: pulled" \
+  -drive file=esp.img,format=raw,if=ide -drive if=none,id=sd,format=raw,file=stick2.img \
+  -device usb-ehci,id=e -device usb-kbd,bus=e.0,port=1 -device usb-storage,bus=e.0,port=2,drive=sd,id=s
 run "EHCI alone (no companions)" "ehci: controller 0 at .* no companions|ehci: controller 0 port 01: keyboard|ehci: controller 0 port 02: mouse" \
   -drive file=esp.img,format=raw,if=ide \
   -device usb-ehci,id=e -device usb-kbd,bus=e.0,port=1 -device usb-mouse,bus=e.0,port=2
