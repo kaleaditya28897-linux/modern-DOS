@@ -4,7 +4,7 @@
 
 | Layer | What | Where |
 |---|---|---|
-| Network cards | UEFI boots: **iPXE's drivers** built into the monitor (Marvell Yukon/Yukon-2, Intel 8254x/8257x/I210 and 8255x, Realtek 8139/8169/8111, Broadcom tg3 and b44, nForce, Atheros L1E, JMicron, VIA, SiS 190, AMD PCnet, NatSemi, 3c90x, virtio, vmxnet3). DOS boots: a small native Intel e1000 driver (MDVMM.COM has no room for more) | `mdvmm/ipxe/`, `mdvmm/core/ipxenic.c`, `e1000.c`, `nic.c` |
+| Network cards | UEFI boots: **iPXE's drivers** built into the monitor (Marvell Yukon/Yukon-2, Intel 8254x/8257x/I210/I219/I225/I226, 8255x and 10 gigabit (8259x, X540, X550), Marvell/Aquantia AQtion, Realtek 8139/8169/8111, Broadcom tg3 and b44, nForce, Atheros L1E, JMicron, VIA, SiS 190, AMD PCnet, NatSemi, 3c90x, virtio, vmxnet3). DOS boots: a small native Intel e1000 driver (MDVMM.COM has no room for more) | `mdvmm/ipxe/`, `mdvmm/core/ipxenic.c`, `e1000.c`, `nic.c` |
 | Monitor calls | INT 2Fh AX=DE10h info, DE11h send, DE12h receive, DE13h driver state to the log | `mdvmm/core/nic.c` |
 | Packet driver | `PKTDRV.COM`: a standard packet driver (class 1) on those calls | `mdvmm/pktdrv/` |
 | TCP/IP | Watt-32 (DJGPP library): DHCP, DNS, BSD sockets; `WATTCP.CFG` | build image, `build/watt32.sh` |

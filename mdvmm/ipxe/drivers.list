@@ -7,6 +7,13 @@ drivers/net/skge.c
 # 10/100 (8255x)
 drivers/net/intel.c
 drivers/net/eepro100.c
+# Intel 10 gigabit (82598, 82599, X540, X550)
+drivers/net/intelx.c
+# Marvell/Aquantia AQtion 2.5/5/10 gigabit (AQC107 to AQC113: newer
+# boards, Mac mini and iMac Pro)
+drivers/net/marvell/aqc1xx.c
+drivers/net/marvell/atl_hw.c
+drivers/net/marvell/atl2_hw.c
 # Realtek 8139, 8169, 8111/8168
 drivers/net/realtek.c
 # Broadcom BCM57xx "tg3" and BCM44xx
