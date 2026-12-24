@@ -19,6 +19,7 @@
 #   DISKTEST E - the IDE disk (48 MB, MBR, FAT16) as drive E: (the stick
 #              the machine starts from is the IDE slave, and F:)
 #   DISKTEST G - a USB disk on xHCI (40 MB, MBR, FAT16) as drive G:
+#   DISKTEST H - one on EHCI (36 MB) as drive H:
 # Afterwards the disk images are checked from Linux: fsck, the 1 MB
 # file DISKTEST wrote, FROMDOS.TXT.
 # and leaves FreeCOM at its prompt, where the harness types (QEMU sendkey)
@@ -109,6 +110,9 @@ IF ERRORLEVEL 1 GOTO END
 DIR G:\
 A:\DISKTEST.EXE G
 IF ERRORLEVEL 1 GOTO END
+DIR H:\
+A:\DISKTEST.EXE H
+IF ERRORLEVEL 1 GOTO END
 DIR A:\ /W
 ECHO UEFI BOOT: success
 GOTO PROMPT
@@ -173,6 +177,7 @@ make_disk hd.img 131072 AHCIDISK
 make_disk nvme.img 196608 NVMEDISK
 make_disk ide.img 98304 IDEDISK
 make_disk usb.img 81920 USBDISK
+make_disk usb2.img 73728 USB2DISK
 printf 'hello from linux\n' > linux.txt
 mcopy -i boot.img linux.txt "::Created On Linux.txt"     # LFNTEST fixture
 
@@ -291,6 +296,7 @@ desk_drv=$!
   -device nvme,serial=MDNVME01,drive=nv \
   -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0 \
   -drive id=us,file=usb.img,format=raw,if=none -device usb-storage,bus=xhci.0,drive=us \
+  -device usb-ehci,id=ehci -drive id=ue,file=usb2.img,format=raw,if=none -device usb-storage,bus=ehci.0,drive=ue \
   -debugcon file:debug.log -serial file:serial.log -no-reboot \
   -monitor unix:mon.sock,server,nowait $QEMU_EXTRA </dev/null || true
 kill $shot_gfx $mouse_drv $wm_drv $ui_drv $desk_drv $web_pid 2>/dev/null || true
@@ -310,7 +316,7 @@ for marker in "MDVMM core:" "bios: disk image" "fbcon:" "apic: virtual wire mode
               "DJGPP: 0 failures" "DPMI: 0 failures" "vm: session 1 ended" \
               "SESSIONS: 0 failures" "GFXTEST: text mode again" "ahci: port 0: QEMU HARDDISK" \
               "bios: hard disks are writable" \
-              "nvme: namespace 1: 96 MB" "ide: primary master: QEMU HARDDISK, 48 MB" "xhci: port [0-9]*: disk QEMU *QEMU HARDDISK.*, 40 MB" "kbd: PS/2 keyboard lights 02.$" "DISKTEST: 0 failures" \
+              "nvme: namespace 1: 96 MB" "ide: primary master: QEMU HARDDISK, 48 MB" "xhci: port [0-9]*: disk QEMU *QEMU HARDDISK.*, 40 MB" "ehci: controller 0 port 01: disk QEMU *QEMU HARDDISK, 36 MB" "kbd: PS/2 keyboard lights 02.$" "DISKTEST: 0 failures" \
               "disk test on D:" "nic: .* (iPXE)" "Packet driver at INT 60h" "netchk: ARP reply from 10.0.2.2" "xhci: port [0-9]*: keyboard" "xhci: port [0-9]*: mouse" "mouse: first report" "bios: mouse driver installed" \
               "usbkbd: first key report"; do
   if grep -q "$marker" debug.log; then echo "  ok   log: $marker"; else
@@ -368,6 +374,7 @@ check_disk hd.img C "AHCI disk"
 check_disk nvme.img D "NVMe disk"
 check_disk ide.img E "IDE disk"
 check_disk usb.img G "USB disk"
+check_disk usb2.img H "USB disk on EHCI"
 python3 "$ROOT/tests/gui/gfxcheck.py" gfx.ppm debug.log || fail=1
 python3 "$ROOT/tests/gui/mousecheck.py" debug.log mouse.ppm || fail=1
 python3 "$ROOT/tests/gui/wmcheck.py" debug.log wm.ppm || fail=1

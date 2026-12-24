@@ -11,8 +11,8 @@
  * half) get such a ring for their status change endpoint. Devices may
  * come and go: a root port's change is an event, a hub's a report.
  *
- * Sticks and disks (mass storage, "bulk only" transport, SCSI commands)
- * that are there at the start become BIOS hard disks, after the machine's
+ * Sticks and disks (mass storage, "bulk only" transport; the commands are
+ * usbmsc.c's) that are there at the start become BIOS hard disks, after the machine's
  * own; one that is pulled leaves a drive that fails.
  *
  * No interrupts: the event ring is polled on every timer tick and from
@@ -139,9 +139,7 @@ struct msc {                            /* mass storage, bulk only, SCSI command
   struct dev *dev;                      /* 0: pulled */
   int ifnum, epin, epout;               /* endpoint addresses */
   struct ring rin, rout;
-  uint32_t page;                        /* command and status blocks */
-  uint32_t tag;
-  struct disk disk;
+  struct usbdisk u;
 };
 
 static struct hc hcs[MAX_HC];
@@ -421,125 +419,23 @@ static int bulk(struct msc *m, int in, const uint32_t *at, uint32_t len, uint32_
   return h->bulk_cc;
 }
 
-/* one SCSI command with its data; 0, 1: the device says it failed,
-   -1: it did not get through */
-static int scsi(struct msc *m, const uint8_t *cb, int cblen, int in, const uint32_t *at, uint32_t len)
+static int msc_bulk(struct usbdisk *u, int in, const uint32_t *at, uint32_t len)
 {
-  uint8_t *p = pool_ptr(m->page), *csw = p + 64;
-  uint32_t one, tag = ++m->tag;
-  int r, i;
+  struct msc *m = u->drv;
+  int r;
 
   if (!m->dev)
     return -1;
-  memset(p, 0, 31);
-  p[0] = 'U'; p[1] = 'S'; p[2] = 'B'; p[3] = 'C';
-  p[4] = (uint8_t)tag; p[5] = (uint8_t)(tag >> 8); p[6] = (uint8_t)(tag >> 16); p[7] = (uint8_t)(tag >> 24);
-  p[8] = (uint8_t)len; p[9] = (uint8_t)(len >> 8); p[10] = (uint8_t)(len >> 16); p[11] = (uint8_t)(len >> 24);
-  p[12] = in ? 0x80 : 0;
-  p[14] = (uint8_t)cblen;
-  memcpy(p + 15, cb, (size_t)cblen);
-  one = m->page;
-  if (bulk(m, 0, &one, 31, 0))
-    goto reset;
-  if (len && (r = bulk(m, in, at, len, 0)) != 0 && r != CC_STALL)
-    goto reset;
-  one = m->page + 64;
-  for (i = 0; i < 2; i++)               /* the status; once more after a refusal */
-  {
-    memset(csw, 0, 13);
-    if ((r = bulk(m, 1, &one, 13, 0)) == 0)
-      break;
-    if (r != CC_STALL)
-      goto reset;
-  }
-  if (r || csw[0] != 'U' || csw[1] != 'S' || csw[2] != 'B' || csw[3] != 'S' ||
-      csw[4] != (uint8_t)tag || csw[5] != (uint8_t)(tag >> 8) || csw[12] > 1)
-    goto reset;
-  return csw[12];
+  r = bulk(m, in, at, len, 0);
+  return !r ? 0 : r == CC_STALL ? 1 : -1;
+}
 
-reset:
-  if (m->dev)                           /* "bulk only mass storage reset" */
+static void msc_reset(struct usbdisk *u)
+{
+  struct msc *m = u->drv;
+
+  if (m->dev)
     control(m->dev, 0x21, 0xff, 0, (uint16_t)m->ifnum, 0);
-  return -1;
-}
-
-static int msc_sense(struct msc *m)
-{
-  static const uint8_t cb[6] = { 0x03, 0, 0, 0, 18, 0 };
-  uint32_t at = m->page + 128;
-
-  return scsi(m, cb, 6, 1, &at, 18);
-}
-
-static int msc_rw(struct disk *k, uint64_t lba, uint32_t n, const uint32_t *pages, int write)
-{
-  struct msc *m = k->drv;
-  uint8_t cb[10] = { 0 };
-  int r, try;
-
-  if (!n || n > DISK_MAX_SECTORS || lba + n > k->sectors)
-    return 0x04;
-  if (!m->dev)
-    return 0x80;                        /* pulled */
-  cb[0] = write ? 0x2a : 0x28;
-  cb[2] = (uint8_t)(lba >> 24); cb[3] = (uint8_t)(lba >> 16); cb[4] = (uint8_t)(lba >> 8); cb[5] = (uint8_t)lba;
-  cb[7] = (uint8_t)(n >> 8); cb[8] = (uint8_t)n;
-  for (try = 0; try < 3; try++)
-  {
-    if ((r = scsi(m, cb, 10, !write, pages, n * 512)) == 0)
-      return 0;
-    if (r > 0)
-      msc_sense(m);                     /* why; and it is forgotten */
-  }
-  kprintf("xhci: %s: %s of %u sectors at %u failed\n", k->model, write ? "write" : "read", n, (uint32_t)lba);
-  return write ? 0x03 : 0x10;
-}
-
-static int msc_flush(struct disk *k)
-{
-  static const uint8_t cb[10] = { 0x35 };
-
-  scsi(k->drv, cb, 10, 0, 0, 0);        /* a stick without a cache refuses: as well */
-  return 0;
-}
-
-/* what the device is, and how large; 1 if it is a disk DOS can use */
-static int msc_start(struct msc *m)
-{
-  static const uint8_t inquiry[6] = { 0x12, 0, 0, 0, 36, 0 }, ready[6] = { 0 }, capacity[10] = { 0x25 };
-  uint8_t *b = (uint8_t *)pool_ptr(m->page) + 128;
-  uint32_t at = m->page + 128, last, size;
-  int i;
-
-  if (scsi(m, inquiry, 6, 1, &at, 36))
-    return 0;
-  for (i = 0; i < 24; i++)
-    m->disk.model[i] = (char)(b[8 + i] >= 32 && b[8 + i] < 127 ? b[8 + i] : ' ');
-  for (i = 24; i > 0 && m->disk.model[i - 1] == ' '; i--)
-    ;
-  m->disk.model[i] = 0;
-  if (b[0] & 0x1f)
-    return 0;                           /* a CD drive, a card reader's odd end */
-  for (i = 0; i < 50 && scsi(m, ready, 6, 0, 0, 0); i++)   /* a stick takes its time; a reader may be empty */
-  {
-    if (!m->dev || msc_sense(m) < 0)
-      return 0;
-    udelay(100000);
-  }
-  if (i == 50 || scsi(m, capacity, 10, 1, &at, 8))
-    return 0;
-  last = (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
-  size = (uint32_t)b[4] << 24 | (uint32_t)b[5] << 16 | (uint32_t)b[6] << 8 | b[7];
-  if (size != 512 || !last || last == 0xffffffffu)
-  {
-    kprintf("xhci: %s: blocks of %u bytes, or too large: not used\n", m->disk.model, size);
-    return 0;
-  }
-  m->disk.sectors = (uint64_t)last + 1;
-  m->disk.drv = m;
-  m->disk.rw = msc_rw;
-  m->disk.flush = msc_flush;
-  return 1;
 }
 
 /* the sticks and disks found at the start become BIOS drives (after the
@@ -549,8 +445,8 @@ void xhci_disks(void)
   int i;
 
   for (i = 0; i < nmsc; i++)
-    if (mscs[i].dev && mscs[i].disk.sectors)
-      disk_register(&mscs[i].disk);
+    if (mscs[i].dev && mscs[i].u.disk.sectors)
+      disk_register(&mscs[i].u.disk);
   booting = 0;
 }
 
@@ -640,8 +536,9 @@ static void remove_device(struct dev *d)
   for (i = 0; i < nmsc; i++)            /* a disk: its drive stays, and fails */
     if (mscs[i].dev == d)
     {
-      kprintf("xhci: %s: pulled\n", mscs[i].disk.model);
+      kprintf("xhci: %s: pulled\n", mscs[i].u.disk.model);
       mscs[i].dev = 0;
+      mscs[i].u.gone = 1;
       page_free(mscs[i].rin.phys);
       page_free(mscs[i].rout.phys);
     }
@@ -810,18 +707,19 @@ static void new_device(struct hc *h, int parent, uint32_t port, uint32_t speed)
     }
     if (control(d, 0x00, 9, (uint16_t)cfgval, 0, 0))
       goto drop;
-    memset(m, 0, sizeof(*m));
+    {
+      uint32_t page = m->u.page;        /* a pulled disk's place: its page stays */
+      memset(m, 0, sizeof(*m));
+      m->u.page = page;
+    }
+    m->u.drv = m;
+    m->u.bulk = msc_bulk;
+    m->u.reset = msc_reset;
     if (!ring_init(&m->rin))
       goto drop;
     if (!ring_init(&m->rout))
     {
       page_free(m->rin.phys);
-      goto drop;
-    }
-    if (!m->page && !(m->page = page_alloc()))
-    {
-      page_free(m->rin.phys);
-      page_free(m->rout.phys);
       goto drop;
     }
     m->ifnum = ms_if;
@@ -844,13 +742,13 @@ static void new_device(struct hc *h, int parent, uint32_t port, uint32_t speed)
       kprintf("xhci: port %s: configure endpoint failed (%d)\n", where(d), cc);
       goto drop;                        /* (frees the rings: the disk is its device's) */
     }
-    if (!msc_start(m))
+    if (!usbdisk_start(&m->u))
     {
-      kprintf("xhci: port %s: mass storage, not a disk that can be used (%s)\n", where(d), m->disk.model);
+      kprintf("xhci: port %s: mass storage, not a disk that can be used (%s)\n", where(d), m->u.disk.model);
       goto drop;
     }
-    kprintf("xhci: port %s: disk %s, %u MB (speed %u, slot %d)\n", where(d), m->disk.model,
-            (uint32_t)(m->disk.sectors >> 11), speed, slot);
+    kprintf("xhci: port %s: disk %s, %u MB (speed %u, slot %d)\n", where(d), m->u.disk.model,
+            (uint32_t)(m->u.disk.sectors >> 11), speed, slot);
     return;
   }
   if (!nif || nkbd + nif > MAX_KBD)

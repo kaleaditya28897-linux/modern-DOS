@@ -289,6 +289,20 @@ struct disk {
   uint8_t *mbr;                         /* GPT disk: the MBR DOS gets to see */
 };
 void disk_register(struct disk *d);
+
+/* a USB stick or disk (usbmsc.c). Its host controller's driver sets drv,
+   bulk and reset; bulk moves len bytes, at[] has the address of every 4K
+   of them: 0, 1: the device refuses (and both ends of the pipe start
+   anew), -1: nothing came of it. */
+struct usbdisk {
+  void *drv;
+  int (*bulk)(struct usbdisk *u, int in, const uint32_t *at, uint32_t len);
+  void (*reset)(struct usbdisk *u);     /* the class's reset request */
+  int gone;                             /* pulled */
+  uint32_t page, tag;
+  struct disk disk;
+};
+int usbdisk_start(struct usbdisk *u);   /* 1: a disk that can be used */
 void ahci_init(void);
 void nvme_init(void);
 void ide_init(void);

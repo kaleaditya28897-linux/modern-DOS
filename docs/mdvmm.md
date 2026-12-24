@@ -327,11 +327,13 @@ The core then sets up a PC (`bios.c`):
   "IDE" mode (class 01:01): the disks at the task file ports (1F0h, 170h,
   or the controller's own in native mode), sectors moved through the data
   port (PIO), polled. LBA disks only; CD drives are left alone.
-- USB sticks and disks on xHCI controllers (`xhci.c`: mass storage, bulk
-  only transport, SCSI READ/WRITE(10), 512-byte blocks) that are plugged
-  in at the start. So a system started from a stick has the stick as a
+- USB sticks and disks (`usbmsc.c`: mass storage, bulk only transport,
+  SCSI READ/WRITE(10), 512-byte blocks) on xHCI controllers and on EHCI
+  controllers without companions, that are plugged in at the start. So a system started from a stick has the stick as a
   drive: its EFI system partition, `C:` where the machine has no FAT
-  partition of its own. Not on EHCI, UHCI or OHCI controllers.
+  partition of its own. Not on UHCI or OHCI controllers, so not on
+  the ports of an EHCI controller with companions (older Macs, Intel
+  chipsets before the 5 series).
 - Disk order: AHCI ports first, then NVMe namespaces, then IDE, then USB.
 - Device registers are mapped uncached at EC000000h. Registers above
   4 GB (64-bit BARs, the usual case for NVMe) get 4 MB pages with PSE-36,
@@ -448,7 +450,7 @@ options can be passed in `QEMU_EXTRA`, for example `-d int,cpu_reset -D qemu.log
 DOS image (HIMEMX, `DOS=HIGH`), runs the MDVMM test programs (V86CHK,
 XMSTEST, LFNTEST, DJTEST, DPMITEST, a second session with SESSTEST) and
 DISKTEST on a 64 MB AHCI disk as C:, a 96 MB NVMe disk as D: and a 48 MB
-IDE disk as E: and a 40 MB USB disk on xHCI as G: (MBR, FAT16; OVMF puts
+IDE disk as E:, USB disks on xHCI as G: and on EHCI as H: (MBR, FAT16; OVMF puts
 the NVMe registers above 4 GB).
 After QEMU exits the disks are checked from Linux: fsck, a 1 MB pattern file, FROMDOS.TXT. It
 also types a command at the FreeCOM prompt through QEMU `sendkey` and

@@ -105,7 +105,7 @@ PY
   grep -aq "modernDOS kernel" out.txt && ok "$name: VER" || { bad "$name: VER"; head -5 out.txt | sed 's/^/       /'; }
   dos MDSYS > out.txt || true
   grep -aqi "boot" out.txt && ok "$name: MDSYS: $(grep -ai "boot" out.txt | head -1 | sed 's/^ *//')" || { bad "$name: MDSYS"; head -5 out.txt | sed 's/^/       /'; }
-  case "$name" in UEFI*"stick on xHCI"*|UEFI*"stick as a SATA"*|UEFI*ramfb*|UEFI*8254*)
+  case "$name" in UEFI*"stick on xHCI"*|UEFI*"stick on EHCI"*|UEFI*"stick as a SATA"*|UEFI*ramfb*|UEFI*8254*)
     # the stick the machine started from is a DOS drive (its GPT has more entries than most)
     dos 'DIR C:\MDOS' > out.txt || true
     grep -aq "BOOT *IMG" out.txt && ok "$name: the stick is drive C:" || { bad "$name: the stick is no drive"; head -5 out.txt | sed 's/^/       /'; } ;;

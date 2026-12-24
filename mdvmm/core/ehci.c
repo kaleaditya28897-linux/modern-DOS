@@ -120,6 +120,19 @@ static struct hidep eps[MAX_EP];
 static struct edev devs[MAX_DEV];
 static int nhc, nep;
 
+#define MAX_MSC     4
+
+struct emsc {                           /* a stick or disk: two bulk endpoints */
+  struct ehci *hc;
+  int addr;                             /* 0: entry not in use */
+  int ifnum, epin, epout;
+  uint32_t page;                        /* queue heads at 0 (in) and 80h (out), transfers at 100h */
+  struct usbdisk u;
+};
+
+static struct emsc mscs[MAX_MSC];
+static int booting = 1;                 /* disks found now become BIOS drives */
+
 #define REG(h, r)   (*(volatile uint32_t *)((h)->op + (r)))
 
 static void mdelay(uint32_t ms)
@@ -305,6 +318,163 @@ static struct hidep *hid_endpoint(const struct edev *d, int ep, int mps, int kin
 }
 
 static void hub_scan(struct edev *d, int settle);
+static struct edev *by_addr(struct ehci *h, int addr);
+
+/* ---------------------------------------------------------------- */
+/* sticks and disks                                                 */
+
+#define MSC_TDS     0x100
+#define MSC_MAXTD   8
+
+static struct qh *msc_qh(struct emsc *m, int in)
+{
+  return (struct qh *)((uint8_t *)pool_ptr(m->page) + (in ? 0 : 0x80));
+}
+
+/* usbmsc.c's way to move bytes: each endpoint has its queue head in the
+   asynchronous list (it keeps the data toggle), idle between transfers */
+static int msc_bulk(struct usbdisk *u, int in, const uint32_t *at, uint32_t len)
+{
+  struct emsc *m = u->drv;
+  struct ehci *h = m->hc;
+  struct qh *q = msc_qh(m, in);
+  struct qtd *td = (struct qtd *)((uint8_t *)pool_ptr(m->page) + MSC_TDS);
+  struct edev *d = by_addr(h, m->addr);
+  uint32_t off, tok = 0;
+  int n = 0, i, k, done = 0, bad = 0;
+
+  if (!m->addr || !d || len > MSC_MAXTD * 5 * 4096)
+    return -1;
+  for (off = 0; off < len; n++)         /* five pages a transfer */
+  {
+    uint32_t chunk = len - off < 5 * 4096 ? len - off : 5 * 4096;
+
+    memset(&td[n], 0, sizeof(td[n]));
+    for (k = 0; k * 4096u < chunk; k++)
+      td[n].buf[k] = at[off / 4096 + (uint32_t)k];
+    td[n].token = T_ACTIVE | (in ? T_IN : T_OUT) | T_CERR3 | chunk << 16;
+    off += chunk;
+    td[n].next = off < len ? m->page + MSC_TDS + (uint32_t)(n + 1) * sizeof(*td) : LINK_T;
+    td[n].alt = LINK_T;
+  }
+  q->alt = LINK_T;
+  q->next = m->page + MSC_TDS;
+  async(h, 1);
+  for (i = 0; i < 50000 && !done && !bad; i++)          /* ten seconds */
+  {
+    for (k = 0; k < n; k++)
+    {
+      tok = td[k].token;
+      if (tok & T_HALTED)
+        bad = 1;
+      if ((tok & (T_HALTED | T_ACTIVE)) || ((tok >> 16) & 0x7fff))
+        break;                          /* an error; not done yet; or less came than asked for */
+    }
+    if (k == n || (k < n && !(tok & (T_HALTED | T_ACTIVE))))
+      done = 1;
+    if (!done && !bad)
+      udelay(200);
+  }
+  async(h, 0);
+  q->next = LINK_T;
+  if (bad && !(tok & 0x38))             /* a stall, no error of the wire: both ends start anew */
+  {
+    q->token = 0;
+    control(d, 0x02, 1, 0, (uint16_t)(in ? m->epin : m->epout), 0, 0);
+    return 1;
+  }
+  q->token &= T_DT;                     /* nothing active, the toggle stays */
+  return done && !bad ? 0 : -1;
+}
+
+static void msc_reset(struct usbdisk *u)
+{
+  struct emsc *m = u->drv;
+  struct edev *d = by_addr(m->hc, m->addr);
+
+  if (m->addr && d)
+    control(d, 0x21, 0xff, 0, (uint16_t)m->ifnum, 0, 0);
+}
+
+/* its queue heads out of the asynchronous list (which stands) */
+static void msc_remove(struct emsc *m)
+{
+  struct ehci *h = m->hc;
+  int in, i;
+
+  for (in = 0; in < 2; in++)
+  {
+    uint32_t target = m->page + (in ? 0 : 0x80);
+    struct qh *p = (struct qh *)((uint8_t *)pool_ptr(h->page) + QH_ASYNC);
+
+    for (i = 0; i < 32; i++)
+    {
+      uint32_t next = p->link & ~0x1fu;
+      if (next == target)
+      {
+        p->link = msc_qh(m, in)->link;
+        break;
+      }
+      if (next == h->page + QH_ASYNC)
+        break;
+      p = pool_ptr(next);
+    }
+  }
+  kprintf("ehci: %s: pulled\n", m->u.disk.model);
+  m->u.gone = 1;
+  m->addr = 0;
+  page_free(m->page);
+  m->page = 0;
+}
+
+static void msc_new(struct edev *d, const char *where, int ifnum, int epin, int epout, int mps)
+{
+  struct ehci *h = d->hc;
+  struct qh *ctrl = (struct qh *)((uint8_t *)pool_ptr(h->page) + QH_CTRL);
+  struct emsc *m = 0;
+  int i, in;
+
+  for (i = 0; i < MAX_MSC && !m; i++)
+    if (!mscs[i].addr && !mscs[i].u.disk.sectors)       /* (a pulled disk keeps its place: its drive is there) */
+      m = &mscs[i];
+  if (!m || !booting)
+  {
+    kprintf("ehci: %s: a disk; it becomes a drive at the next start\n", where);
+    return;
+  }
+  memset(m, 0, sizeof(*m));
+  if (!(m->page = page_alloc()))
+    return;
+  memset(pool_ptr(m->page), 0, 4096);
+  m->hc = h;
+  m->addr = d->addr;
+  m->ifnum = ifnum;
+  m->epin = epin;
+  m->epout = epout;
+  for (in = 0; in < 2; in++)
+  {
+    struct qh *q = msc_qh(m, in);
+
+    q->chars = (uint32_t)d->addr | (uint32_t)((in ? epin : epout) & 0xf) << 8 | (uint32_t)d->speed << 12 |
+               (uint32_t)mps << 16;
+    q->caps = 1u << 30 | (uint32_t)d->tthub << 16 | (uint32_t)d->ttport << 23;
+    q->next = q->alt = LINK_T;
+    q->link = ctrl->link;               /* (the list stands between transfers) */
+    ctrl->link = (m->page + (in ? 0 : 0x80)) | LINK_QH;
+  }
+  m->u.drv = m;
+  m->u.bulk = msc_bulk;
+  m->u.reset = msc_reset;
+  if (!usbdisk_start(&m->u))
+  {
+    kprintf("ehci: %s: mass storage, not a disk that can be used (%s)\n", where, m->u.disk.model);
+    msc_remove(m);
+    m->u.disk.sectors = 0;
+    return;
+  }
+  kprintf("ehci: %s: disk %s, %u MB\n", where, m->u.disk.model, (uint32_t)(m->u.disk.sectors >> 11));
+  disk_register(&m->u.disk);
+}
 
 static struct edev *find(struct ehci *h, int parent, int port)
 {
@@ -360,6 +530,9 @@ static void remove_device(struct edev *d)
     page_free(eps[i].page);
   }
   nep = j;
+  for (i = 0; i < MAX_MSC; i++)         /* a disk: its drive stays, and fails */
+    if (mscs[i].addr == d->addr && mscs[i].hc == h)
+      msc_remove(&mscs[i]);
   d->addr = 0;
 }
 
@@ -374,6 +547,7 @@ static void new_device(struct ehci *h, int speed, const char *where, struct edev
 {
   uint8_t d[18], cfg[256];
   int addr, total, off, n, cur = -1, nif = 0, i, is_hub = 0, hub_ep = 0, hub_mps = 1;
+  int ms_if = -1, ms_in = 0, ms_out = 0, ms_mps = 0;
   struct { int ifnum, ep, mps, mouse; } ifs[2];
   struct edev *u = 0, t;
 
@@ -444,6 +618,19 @@ static void new_device(struct ehci *h, int speed, const char *where, struct edev
         ifs[cur].mouse = cfg[off + 7] == 2;
         ifs[cur].ep = 0;
       }
+      else if (ms_if < 0 && cfg[off + 5] == 8 && cfg[off + 6] == 6 && cfg[off + 7] == 0x50 && !cfg[off + 3])
+      {
+        ms_if = cfg[off + 2];           /* mass storage, SCSI, bulk only */
+        cur = -3;
+      }
+    }
+    else if (cfg[off + 1] == 5 && off + 7 <= total && cur == -3 && (cfg[off + 3] & 3) == 2)   /* bulk */
+    {
+      if ((cfg[off + 2] & 0x80) && !ms_in)
+        ms_in = cfg[off + 2];
+      else if (!(cfg[off + 2] & 0x80) && !ms_out)
+        ms_out = cfg[off + 2];
+      ms_mps = (cfg[off + 4] | cfg[off + 5] << 8) & 0x7ff;
     }
     else if (cfg[off + 1] == 5 && off + 7 <= total && (cfg[off + 2] & 0x80) &&
              (cfg[off + 3] & 3) == 3)                   /* interrupt IN */
@@ -467,6 +654,11 @@ static void new_device(struct ehci *h, int speed, const char *where, struct edev
   *u = t;
   if (control(u, 0x00, 9, cfg[5], 0, 0, 0) < 0)         /* SET_CONFIGURATION */
     return;
+  if (!is_hub && !nif && ms_if >= 0 && ms_in && ms_out && ms_mps)
+  {
+    msc_new(u, where, ms_if, ms_in, ms_out, ms_mps);
+    return;
+  }
   if (is_hub)
   {
     uint8_t hd[16];
@@ -681,6 +873,7 @@ static void ehci_found(int bus, int dev, int fn)
 void ehci_init(void)
 {
   pci_scan(0x0c0320, ehci_found);
+  booting = 0;
 }
 
 /* an endpoint's queue head has halted (a stall, three errors in a row):
