@@ -330,7 +330,8 @@ The core then sets up a PC (`bios.c`):
 - USB sticks and disks on xHCI controllers (`xhci.c`: mass storage, bulk
   only transport, SCSI READ/WRITE(10), 512-byte blocks) that are plugged
   in at the start. So a system started from a stick has the stick as a
-  drive. Not on EHCI, UHCI or OHCI controllers.
+  drive: its EFI system partition, `C:` where the machine has no FAT
+  partition of its own. Not on EHCI, UHCI or OHCI controllers.
 - Disk order: AHCI ports first, then NVMe namespaces, then IDE, then USB.
 - Device registers are mapped uncached at EC000000h. Registers above
   4 GB (64-bit BARs, the usual case for NVMe) get 4 MB pages with PSE-36,

@@ -943,8 +943,10 @@ static void gpt_probe(struct disk *d)
   elba = *(uint64_t *)(s + 512 + 72);
   entries = *(uint32_t *)(s + 512 + 80);
   esize = *(uint32_t *)(s + 512 + 84);
-  if (esize < 128 || esize > 512 || 512 % esize || entries > 128)
+  if (esize < 128 || esize > 512 || 512 % esize)
     return;
+  if (entries > 256)                    /* (image writers make tables of 248) */
+    entries = 256;
   {
     uint32_t page = page_alloc();
     if (!page)
